@@ -3,9 +3,9 @@
 Implementation of `backend/mat/SHAPES.md`, in Kotlin. The analyzer operates on
 a compact graph behind the `AnalysisGraph` interface; real dumps are read by
 `hprof-analyze`, a standalone parallel HPROF reader. On the
-15.6 GB / 260.8M-object `run-jfr-38` dump, the measured local run completed in
-**350.8 s end-to-end at Xmx 2g**, with byte-identical output to the original
-implementation (measurement details below).
+15.6 GB / 260.8M-object `run-jfr-38` dump, a fresh JVM completed in
+**310.7 s end-to-end with four processors at Xmx 2g**, with byte-identical
+output to the original implementation (measurement details below).
 
 Spec section references below are to SHAPES.md.
 
@@ -49,8 +49,9 @@ Spec section references below are to SHAPES.md.
 - Per-object retained-size annotation (`retainedTotal` column).
 - Per-class drill-down from the heap-wide artifact requires a persisted
   object→shape mapping; the current UI serves the aggregate graph only.
-- The analysis phases after extraction (liveness, Tarjan, cons) are
-  single-threaded; extraction walks are parallel.
+- Tarjan and the overall collapse loop are single-threaded. Extraction,
+  liveness, independent WL collision computations, and large scanned-SCC
+  summaries are parallel.
 
 ## Layout
 
@@ -115,7 +116,24 @@ later consumer needs it, and types are named for what they contain.
 # whole heap straight from HPROF:
 java -Xmx1500m -jar build/libs/shapes-experiment-all.jar hprof-analyze \
   --hprof dump.hprof --whole-heap --relax relax.tsv --out heap.shp1 --stats s.json
+
+# Isolated JMH kernels, using JDK 21 and four active processors in each fork:
+SHAPES_BENCHMARK_HPROF=small.hprof ./gradlew jmh \
+  -PjmhArgs='HprofReadBenchmark -wi 1 -i 3 -f 1'
+./gradlew jmh -PjmhArgs='ShapeCollapseBenchmark -wi 2 -i 5 -f 1'
 ```
+
+`jmh` defaults to both benchmark families. `-PbenchmarkHprof=...` is an
+alternative to the environment variable. Reader kernels compare the production
+buffered reader with positional-channel buffered, direct file, and direct
+mapped-window reads; SCC kernels compare ordered and relabeled duplicate
+components. The positional-channel reader is benchmark-only: a short local run
+favored the production buffered reader (102.860 versus 195.015 ms/op), while a
+direct mapped-window experiment regressed full-dump indexing and was reverted.
+These short warm-kernel numbers are directional, not stable speedup estimates.
+JMH measures only its selected operation; the fresh-JVM artifact comparison is
+the end-to-end acceptance test. JMH dependencies are test-only and are not
+included in the fat JAR.
 
 Headline result on the synthetic 3000-module heap: 18001 objects collapse
 to 6 shapes, roots histogram is a single row `(synth.Module, 3000)` —
@@ -176,9 +194,10 @@ pressure instead of growing the Java heap. Pipeline:
 2. **Heap index (walk A, parallel)** — `CLASS_DUMP` layouts (reference-field
    byte offsets over the super chain, static/loader retained addresses), GC
    roots incl. per-thread locals, object addresses per chunk.
-3. **Address table** — dense ids are address ranks; lookup is a span table
-   (512-byte spans → u16 deltas) built in parallel from ordered chunks, with
-   a counting-sort fallback for unordered heaps.
+3. **Address table** — dense ids are address ranks; strictly ordered,
+   eight-byte-aligned addresses use one 64-bit occupancy mask per 512-byte
+   span for constant-time rank lookup. Other inputs use the u16-delta span
+   representation with binary search, built by parallel counting sort.
 4. **Record walk (walk B, parallel)** — per-class extraction plans apply the
    reference-mechanics filter, conceal rules and all structural projections
    (map/table flattening per SHAPES.md "projection") from raw field bytes;
@@ -189,19 +208,24 @@ pressure instead of growing the Java heap. Pipeline:
 5. **Assembly (pass C)** — chain expansion, CSR scatter (offsets + targets in
    unlinked file-backed mappings), GC-root liveness with a class-statics
    fixpoint, optional class-scope BFS, leaf folding (zero-out-degree objects
-   collapse to per-class leaf pseudo-shapes with exact aggregates), in-place
-   compaction to live non-leaf nodes.
+   collapse to per-class leaf pseudo-shapes with exact aggregates), followed by
+   in-place compaction to live non-leaf nodes.
 6. The analyzer runs unchanged on the folded graph: Tarjan skips leaf targets,
    cons treats them as pre-collapsed children, and SCCs above 1024 members
    take a **lazy-WL** path: one streaming pass computes an isomorphism-
    invariant signature (member count, internal edge count, class histogram,
    external child-shape totals, relaxation rules applied). A unique signature
    — the common case, including the mega-SCC — interns the shape with no WL
-   refinement at all; a collision materializes both components' exact WL
-   canonical forms (the same machinery as small SCCs) and merges only on a
-   canonical-digest match, otherwise the shapes stay distinct with an
-   ordinal-discriminated digest. Colliding pairs beyond 2^21 members are kept
-   distinct (the conservative direction) with a logged warning. Lazy shapes up
+   refinement at all. On collision, exact ordered primitive CSR comparisons
+   run first. Remaining candidates materialize independent exact WL canonical
+   forms in parallel (the same machinery as small SCCs). Every submitted form
+   is joined before adjudication or advancing to another component; adjudication
+   and interning retain stable bucket order. Shapes merge only on a canonical-digest match;
+   otherwise the shapes stay distinct with an ordinal-discriminated digest.
+   Ordered duplicates merge at any size. Colliding pairs beyond 2^21 members
+   otherwise stay distinct (the conservative direction) with a logged warning.
+   Large scanned SCC summaries are partitioned over disjoint object ranges.
+   Lazy shapes up
    to 2^20 members still carry the full per-member artifact payload
    (`membersComplete=true`, presentational member order); above that the
    payload is capped at the top 50 classes. Aggregate external edge totals
@@ -224,15 +248,33 @@ Semantics notes, pinned by measurement on run-jfr-38:
 
 ### Whole-heap result (run-jfr-38, i7-13700H, four processors)
 
-259,731,971 selected objects / 510,745,821 graph edges → 104,612 shapes
-(collapse 2,483×). With JFR enabled and Xmx 2g: index 51.8 s, extraction
-152.8 s, selection 44.8 s, Tarjan 13.9 s, cons 79.1 s, aggregate 4.1 s;
-**total 350.8 s**. The final SHP1, extraction JSON and relaxation JSON were
-byte-identical to the original implementation's output.
+259,731,971 selected objects / 510,745,821 graph edges → 23,503 shapes
+(collapse 11,051×). Fresh-JVM timings with JFR enabled, four processors and
+Xmx 2g:
 
-For comparison, the original took 532.6 s in its successful Xmx 4g run and
-OOMed at Xmx 2g after 315.0 s. Those timings have different heap limits and
-cache conditions, so they are not a perfectly controlled speedup ratio.
+| Phase       | Baseline | Optimized |
+|-------------|---------:|----------:|
+| Index       |  80.927 s |   75.490 s |
+| Extraction  | 247.361 s |  115.347 s |
+| Selection   |  79.852 s |   29.315 s |
+| Tarjan SCC  |  12.446 s |   12.021 s |
+| Collapse    | 127.496 s |   70.227 s |
+| Aggregation |   4.209 s |    3.588 s |
+| **Total**   | **557.819 s** | **310.698 s** |
+
+With all 20 available processors, the final implementation completed in
+**178.619 s**. Indexing took 22.128 s, extraction 53.180 s, selection 17.648 s,
+Tarjan 10.222 s, collapse 67.638 s and aggregation 3.722 s. The
+four-processor baseline is the
+controlled reference; baseline and final all-processor runs are not a controlled
+processor-scaling comparison.
+
+The final SHP1, extraction JSON and relaxation JSON were byte-identical to the
+baseline at both processor counts. The small fresh-JVM run was also identical
+and completed in 5.011 s. Every timing starts a new JVM and includes startup,
+input processing and saving the result; these are not controlled
+cold-filesystem measurements, and OS cache state and external load can vary.
+No cross-run application cache is used.
 Optimized runs at Xmx 2g have reached 8.38–11.04 GiB peak RSS, including
 memory-mapped input and file-backed graph pages; RSS varies with OS page
 reclamation. SCC descriptor storage alone removes two 138.7M-entry Java int
@@ -302,6 +344,5 @@ or every collection implementation.
 - WL-equivalence is a superset of isomorphism; for heap SCCs (lists, maps,
   trees) it is exact in practice, and counts/totals stay exact regardless
   because same-color members carry identical edges.
-- Liveness, Tarjan and cons are single-threaded (~50 s combined on the
-  260M-object dump) — the next headroom if the 5-minute budget ever
-  tightens.
+- Tarjan and the outer cons loop are single-threaded; liveness and independent
+  SCC collision refinements use the available processors.

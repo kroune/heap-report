@@ -31,10 +31,15 @@ internal class ObjectRelaxations internal constructor(
         get() = policy.isEmpty
 
     fun relaxationOf(objectId: Int): StructuralRelaxation {
+        if (observableComponents == null) {
+            return policy.relaxationOf(graph.classIndex(objectId))
+        }
+        return relaxationOf(objectId, components!!.assignment.componentOf(objectId))
+    }
+
+    fun relaxationOf(objectId: Int, componentId: Int): StructuralRelaxation {
         val observable = observableComponents
-        if (observable != null &&
-            !observable.get(components!!.assignment.componentOf(objectId))
-        ) {
+        if (observable != null && !observable.get(componentId)) {
             return StructuralRelaxation.CLASS_ONLY
         }
         return policy.relaxationOf(graph.classIndex(objectId))
@@ -82,8 +87,9 @@ internal class RelaxationResolver(
                 if (policy.relaxationOf(graph.classIndex(objectId)) !=
                     StructuralRelaxation.CLASS_ONLY
                 ) {
-                    for (referenceIndex in 0 until graph.referenceCount(objectId)) {
-                        val targetId = graph.referenceAt(objectId, referenceIndex)
+                    val referenceRange = graph.referenceRange(objectId)
+                    for (flatReferenceIndex in referenceRange.start until referenceRange.end) {
+                        val targetId = graph.referenceAtFlat(flatReferenceIndex)
                         if (targetId >= 0) {
                             observable.set(components.assignment.componentOf(targetId))
                         }

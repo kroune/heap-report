@@ -2,6 +2,7 @@ package shapes.graph
 
 import shapes.graph.storage.CompactULongArray
 import shapes.graph.storage.ReferencesList
+import shapes.graph.storage.ReferencesRange
 import java.util.BitSet
 import java.util.Collections
 
@@ -10,9 +11,8 @@ import java.util.Collections
  * outbound references; used by tests and synthetic demos (real dumps go
  * through [shapes.hprof.HeapGraph]).
  *
- * Parallel references are meaningful and preserved. Storage details are hidden
- * behind the object-oriented API so algorithms do not depend on CSR offsets or
- * packed primitive values.
+ * Parallel references are meaningful and preserved. Flat row access is exposed
+ * through [AnalysisGraph.referenceRange] while the packed storage stays encapsulated.
  */
 class ObjectGraph internal constructor(
     override val classNames: List<ClassName>,
@@ -53,6 +53,11 @@ class ObjectGraph internal constructor(
     override fun classIndex(objectId: Int): Int = classIndices[objectId].code
 
     override fun shallowSize(objectId: Int): ULong = shallowSizes[objectId]
+
+    override fun referenceRange(objectId: Int): ReferencesRange = references[objectId]
+
+    override fun referenceAtFlat(flatReferenceIndex: Int): Int =
+        references.getReferenceAtFlat(flatReferenceIndex)
 
     override fun referenceCount(objectId: Int): Int = references[objectId].size
 

@@ -107,6 +107,7 @@ class HprofHeapIndex private constructor(
             val chunks = groupIntoChunks(directory.heapSegments)
             val addressArena = Arena.ofShared()
             val addressBuffers = chunks.map { AddressBuffer(addressArena) }
+            val readers = ThreadLocal.withInitial { file.reader() }
             val results = mapChunksParallel(chunks) { chunkIndex, chunk ->
                 val classes = ArrayList<HprofClass>()
                 val classAddresses = LongArrayList()
@@ -120,16 +121,18 @@ class HprofHeapIndex private constructor(
                 var firstAddress = 0L
                 var lastAddress = 0L
                 var addressesAscending = true
+                val reader = readers.get()
                 chunk.forEachRange { start, end ->
+                    reader.load(start, end)
                     var offset = start
                     while (offset < end) {
-                        val tag = file.u1(offset)
+                        val tag = reader.u1(offset)
                         offset++
                         when (tag) {
                             HprofSubTag.CLASS_DUMP -> {
                                 counts.classDumps++
                                 offset = parseClassDump(
-                                    file,
+                                    reader,
                                     directory,
                                     offset,
                                     classes,
@@ -139,27 +142,27 @@ class HprofHeapIndex private constructor(
                             HprofSubTag.INSTANCE_DUMP,
                             HprofSubTag.OBJECT_ARRAY_DUMP,
                             HprofSubTag.PRIMITIVE_ARRAY_DUMP -> {
-                                val identifierSize = file.identifierSize
+                                val identifierSize = reader.identifierSize
                                 val nextOffset = when (tag) {
                                     HprofSubTag.INSTANCE_DUMP -> {
                                         counts.instances++
-                                        val dataBytes = file.u4(offset + identifierSize + 4 + identifierSize)
+                                        val dataBytes = reader.u4(offset + identifierSize + 4 + identifierSize)
                                         offset + identifierSize + 4 + identifierSize + 4 + dataBytes
                                     }
                                     HprofSubTag.OBJECT_ARRAY_DUMP -> {
                                         counts.objectArrays++
-                                        val count = file.u4(offset + identifierSize + 4)
+                                        val count = reader.u4(offset + identifierSize + 4)
                                         offset + identifierSize + 4 + 4 + identifierSize + count * identifierSize
                                     }
                                     else -> {
                                         counts.primitiveArrays++
-                                        val count = file.u4(offset + identifierSize + 4)
-                                        val elementType = file.u1(offset + identifierSize + 4 + 4)
+                                        val count = reader.u4(offset + identifierSize + 4)
+                                        val elementType = reader.u1(offset + identifierSize + 4 + 4)
                                         offset + identifierSize + 4 + 4 + 1 +
                                             count * HprofType.byteSize(elementType, identifierSize)
                                     }
                                 }
-                                val address = file.id(offset)
+                                val address = reader.id(offset)
                                 if (addresses.size == 0L) firstAddress = address
                                 if (addresses.size > 0L && address <= lastAddress) addressesAscending = false
                                 lastAddress = address
@@ -169,30 +172,30 @@ class HprofHeapIndex private constructor(
                                 offset = nextOffset
                             }
                             HprofSubTag.ROOT_THREAD_OBJECT -> {
-                                val threadAddress = file.id(offset)
+                                val threadAddress = reader.id(offset)
                                 rootAddresses.add(threadAddress)
-                                threadObjects.add(file.u4(offset + file.identifierSize))
+                                threadObjects.add(reader.u4(offset + reader.identifierSize))
                                 threadObjects.add(threadAddress)
-                                offset = skipSubRecord(file, tag, offset)
+                                offset = skipSubRecord(reader, tag, offset)
                             }
                             HprofSubTag.ROOT_JNI_LOCAL,
                             HprofSubTag.ROOT_JAVA_FRAME,
                             HprofSubTag.ROOT_NATIVE_STACK,
                             HprofSubTag.ROOT_THREAD_BLOCK -> {
-                                val localAddress = file.id(offset)
+                                val localAddress = reader.id(offset)
                                 rootAddresses.add(localAddress)
-                                threadLocals.add(file.u4(offset + file.identifierSize))
+                                threadLocals.add(reader.u4(offset + reader.identifierSize))
                                 threadLocals.add(localAddress)
-                                offset = skipSubRecord(file, tag, offset)
+                                offset = skipSubRecord(reader, tag, offset)
                             }
                             HprofSubTag.ROOT_UNKNOWN,
                             HprofSubTag.ROOT_JNI_GLOBAL,
                             HprofSubTag.ROOT_STICKY_CLASS,
                             HprofSubTag.ROOT_MONITOR_USED -> {
-                                rootAddresses.add(file.id(offset))
-                                offset = skipSubRecord(file, tag, offset)
+                                rootAddresses.add(reader.id(offset))
+                                offset = skipSubRecord(reader, tag, offset)
                             }
-                            else -> offset = skipSubRecord(file, tag, offset)
+                            else -> offset = skipSubRecord(reader, tag, offset)
                         }
                     }
                     check(offset == end) { "sub-record walk overran range $start..$end" }
@@ -277,51 +280,51 @@ class HprofHeapIndex private constructor(
         }
 
         private fun parseClassDump(
-            file: HprofFile,
+            reader: HprofReader,
             directory: HprofDirectory,
             recordStart: Long,
             classes: ArrayList<HprofClass>,
             classAddresses: LongArrayList,
         ): Long {
-            val identifierSize = file.identifierSize
-            val classAddress = file.id(recordStart)
-            val superAddress = file.id(recordStart + identifierSize + 4)
+            val identifierSize = reader.identifierSize
+            val classAddress = reader.id(recordStart)
+            val superAddress = reader.id(recordStart + identifierSize + 4)
             val retained = LongArrayList()
             // Class loader only: MAT's class outbound has neither signers nor
             // protection domain, and liveness must match its marking.
-            val loaderAddress = file.id(recordStart + identifierSize + 4 + identifierSize.toLong())
+            val loaderAddress = reader.id(recordStart + identifierSize + 4 + identifierSize.toLong())
             if (loaderAddress != 0L) retained.add(loaderAddress)
 
             var offset = recordStart + identifierSize + 4 + identifierSize.toLong() * 6 + 4
-            val constantCount = file.u2(offset)
+            val constantCount = reader.u2(offset)
             offset += 2
             repeat(constantCount) {
-                val type = file.u1(offset + 2)
+                val type = reader.u1(offset + 2)
                 if (type == HprofType.OBJECT) {
-                    val value = file.id(offset + 3)
+                    val value = reader.id(offset + 3)
                     if (value != 0L) retained.add(value)
                 }
                 offset += 2 + 1 + HprofType.byteSize(type, identifierSize)
             }
 
-            val staticCount = file.u2(offset)
+            val staticCount = reader.u2(offset)
             offset += 2
             repeat(staticCount) {
-                val type = file.u1(offset + identifierSize)
+                val type = reader.u1(offset + identifierSize)
                 if (type == HprofType.OBJECT) {
-                    val value = file.id(offset + identifierSize + 1)
+                    val value = reader.id(offset + identifierSize + 1)
                     if (value != 0L) retained.add(value)
                 }
                 offset += identifierSize + 1 + HprofType.byteSize(type, identifierSize)
             }
 
-            val fieldCount = file.u2(offset)
+            val fieldCount = reader.u2(offset)
             offset += 2
             val fieldNames = Array(fieldCount) { "" }
             val fieldTypes = ByteArray(fieldCount)
             for (fieldIndex in 0 until fieldCount) {
-                fieldNames[fieldIndex] = directory.string(file.id(offset))
-                fieldTypes[fieldIndex] = file.u1(offset + identifierSize).toByte()
+                fieldNames[fieldIndex] = directory.string(reader.id(offset))
+                fieldTypes[fieldIndex] = reader.u1(offset + identifierSize).toByte()
                 offset += identifierSize + 1
             }
 

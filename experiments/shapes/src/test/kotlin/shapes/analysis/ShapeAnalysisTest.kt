@@ -1,6 +1,8 @@
 package shapes.analysis
 
+import shapes.graph.AnalysisGraph
 import shapes.graph.ClassName
+import shapes.graph.LeafShapeAggregate
 import shapes.graph.ObjectGraph
 import shapes.relaxation.ShapeRelaxationRules
 import shapes.relaxation.StructuralRelaxation
@@ -12,10 +14,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class ShapeAnalysisTest {
-    private fun analyze(graph: ObjectGraph, roots: IntArray): ShapeAnalysisResult {
-        val selected = graph.select(roots)
-        val result = selected.analyzeShapes().result
-        val violations = ShapeInvariantVerifier.verify(selected, result)
+    private fun analyze(graph: ObjectGraph, roots: IntArray): ShapeAnalysisResult =
+        analyzePreselected(graph.select(roots))
+
+    private fun analyzePreselected(graph: AnalysisGraph): ShapeAnalysisResult {
+        val result = graph.analyzeShapes().result
+        val violations = ShapeInvariantVerifier.verify(graph, result)
         assertTrue(violations.isEmpty(), "invariant violations:\n" + violations.joinToString("\n"))
         return result
     }
@@ -325,6 +329,15 @@ class ShapeAnalysisTest {
         assertTrue(result.entries.none { it.label == "Stray" })
     }
 
+    private class FoldedLeafGraph(
+        private val delegate: ObjectGraph,
+        override val leafShapes: List<LeafShapeAggregate>,
+    ) : AnalysisGraph by delegate {
+        private val foldedObjectCount = leafShapes.sumOf { it.instanceCount }
+        override val totalObjectCount = delegate.totalObjectCount + foldedObjectCount
+        override val sourceObjectCount = delegate.sourceObjectCount + foldedObjectCount
+    }
+
     /** [ringCount] rings of [size] objects each; [classOf] picks the class per position. */
     private fun ringGraph(
         ringCount: Int,
@@ -344,8 +357,8 @@ class ShapeAnalysisTest {
     @Test
     fun `isomorphic large sccs merge on the lazy path`() {
         // Two identical 2048-member alternating X/Y rings: above the lazy-WL
-        // threshold, same invariant signature, isomorphic -> WL adjudication
-        // must merge them into one shape.
+        // threshold, same invariant signature and stored ordered structure.
+        // The exact duplicate fast path must merge them without WL.
         val x = ClassName("X")
         val y = ClassName("Y")
         val graph = ringGraph(ringCount = 2, size = 2048) { _, position ->
@@ -363,6 +376,185 @@ class ShapeAnalysisTest {
         assertTrue(entry.membersComplete)
         assertEquals(listOf(1024, 1024), entry.members?.map { it.memberCount })
         assertEquals(2048, entry.internalEdgesPerInstance)
+    }
+
+    @Test
+    fun `ordered large duplicates preserve parallel internal and external edges`() {
+        val memberCount = 2048
+        val nodeClass = ClassName("N")
+        val leafClass = ClassName("L")
+        val leafId = memberCount * 2
+        val graph = ObjectGraph.of(
+            classes = Array(leafId + 1) { if (it < leafId) nodeClass else leafClass },
+            shallow = ULongArray(leafId + 1) { 5U },
+            refs = Array(leafId + 1) { objectId ->
+                if (objectId == leafId) {
+                    intArrayOf()
+                } else {
+                    val ringBase = objectId / memberCount * memberCount
+                    val next = ringBase + (objectId % memberCount + 1) % memberCount
+                    intArrayOf(next, next, leafId, leafId)
+                }
+            },
+        )
+        val result = analyze(graph, intArrayOf(0, memberCount))
+
+        val scc = result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        assertEquals(2 * memberCount, scc.internalEdgesPerInstance)
+        assertTrue(scc.membersComplete)
+        val outgoing = result.edges.single { it.shapeId == scc.id }
+        assertEquals(result.entry("L").id, outgoing.childShapeId)
+        assertEquals(2L * memberCount, outgoing.multiplicity)
+    }
+
+    @Test
+    fun `member-order mismatches still merge through WL`() {
+        val memberCount = 2048
+        val x = ClassName("X")
+        val y = ClassName("Y")
+        val graph = ringGraph(ringCount = 2, size = memberCount) { ring, position ->
+            // The second ring's class blocks are rotated by one member. An
+            // identity-order comparison therefore fails despite isomorphism.
+            val rotatedPosition = (position - ring + memberCount) % memberCount
+            if (rotatedPosition < memberCount / 2) x else y
+        }
+        val result = analyze(graph, intArrayOf(0, memberCount))
+
+        val scc = result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        assertEquals(2, scc.rootCount)
+    }
+
+    @Test
+    fun `reference-order mismatches merge through exact reordered adjudication`() {
+        val memberCount = 2048
+        val nodeClass = ClassName("N")
+        val leftClass = ClassName("Left")
+        val rightClass = ClassName("Right")
+        val leftId = memberCount * 2
+        val rightId = leftId + 1
+        val graph = ObjectGraph.of(
+            classes = Array(rightId + 1) {
+                when (it) {
+                    leftId -> leftClass
+                    rightId -> rightClass
+                    else -> nodeClass
+                }
+            },
+            shallow = ULongArray(rightId + 1) { 5U },
+            refs = Array(rightId + 1) { objectId ->
+                if (objectId >= leftId) {
+                    intArrayOf()
+                } else {
+                    val ring = objectId / memberCount
+                    val ringBase = ring * memberCount
+                    val next = ringBase + (objectId % memberCount + 1) % memberCount
+                    val firstLeaf = if (ring == 0) leftId else rightId
+                    val secondLeaf = if (ring == 0) rightId else leftId
+                    intArrayOf(next, firstLeaf, secondLeaf)
+                }
+            },
+        )
+        val result = analyze(graph, intArrayOf(0, memberCount))
+
+        val scc = result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        for (leafLabel in listOf("Left", "Right")) {
+            val leafIdInResult = result.entry(leafLabel).id
+            assertTrue(
+                result.edges.any {
+                    it.shapeId == scc.id &&
+                        it.childShapeId == leafIdInResult &&
+                        it.multiplicity == memberCount.toLong()
+                }
+            )
+        }
+    }
+
+    @Test
+    fun `parallel canonicalization drains candidates before an early match`() {
+        val memberCount = 4096
+        val ringCount = 4
+        val leafBase = memberCount * ringCount
+        val nodeClass = ClassName("N")
+        val graph = ObjectGraph.of(
+            classes = Array(leafBase + memberCount) { objectId ->
+                if (objectId < leafBase) nodeClass else ClassName("Leaf${objectId - leafBase}")
+            },
+            shallow = ULongArray(leafBase + memberCount) { 5U },
+            refs = Array(leafBase + memberCount) { objectId ->
+                if (objectId >= leafBase) {
+                    intArrayOf()
+                } else {
+                    val ring = objectId / memberCount
+                    val ringBase = ring * memberCount
+                    val position = objectId % memberCount
+                    val next = ringBase + (position + 1) % memberCount
+                    val second = when (ring) {
+                        1 -> ringBase + (position + 2) % memberCount
+                        2 -> ringBase + (position + memberCount - 1) % memberCount
+                        else -> next
+                    }
+                    val leafPosition = if (ring == ringCount - 1) {
+                        (position + 17) % memberCount
+                    } else {
+                        position
+                    }
+                    intArrayOf(next, second, leafBase + leafPosition)
+                }
+            },
+        )
+        val result = analyze(graph, IntArray(ringCount) { it * memberCount })
+
+        val sccs = result.entries.filter { it.kind == ShapeKind.SCC }
+        assertEquals(3, sccs.size)
+        val merged = sccs.single { it.instanceCount == 2L * memberCount }
+        assertTrue(sccs.all { it.sccInstanceSize == memberCount })
+        assertTrue(sccs.all { it.internalEdgesPerInstance == 2 * memberCount })
+        assertTrue(merged.membersComplete)
+        assertEquals(memberCount, result.edges.count { it.shapeId == merged.id })
+    }
+
+    @Test
+    fun `ordered large duplicates resolve folded leaf targets by shape id`() {
+        val memberCount = 2048
+        val nodeClass = ClassName("N")
+        val leafClass = ClassName("L")
+        val builder = ObjectGraph.Builder(expectedObjectCount = memberCount * 2)
+        val nodeClassIndex = builder.classIndex(nodeClass)
+        val leafClassIndex = builder.classIndex(leafClass)
+        for (objectId in 0 until memberCount * 2) {
+            val ringBase = objectId / memberCount * memberCount
+            val next = ringBase + (objectId % memberCount + 1) % memberCount
+            builder.addObject(nodeClassIndex, 5U, intArrayOf(next, -1))
+        }
+        val delegate = builder.build(roots = intArrayOf(0, memberCount))
+        val graph = FoldedLeafGraph(
+            delegate,
+            listOf(
+                LeafShapeAggregate(
+                    classIndex = leafClassIndex,
+                    instanceCount = 1,
+                    shallowTotal = 5UL,
+                    shallowMin = 5UL,
+                    shallowMax = 5UL,
+                    rootCount = 0,
+                ),
+            ),
+        )
+        val result = analyzePreselected(graph)
+
+        val scc = result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        val outgoing = result.edges.single { it.shapeId == scc.id }
+        assertEquals(result.entry("L").id, outgoing.childShapeId)
+        assertEquals(memberCount.toLong(), outgoing.multiplicity)
+        assertEquals(1, result.entry("L").instanceCount)
     }
 
     @Test
@@ -394,6 +586,75 @@ class ShapeAnalysisTest {
         assertEquals(memberCount.toLong(), analysis.shapes.relaxationStats.setChildrenHiddenEdges)
         assertEquals(0, analysis.shapes.relaxationStats.classOnlyHiddenEdges)
         assertEquals(0, analysis.shapes.relaxationStats.setChildrenConcealedObjects)
+    }
+
+    @Test
+    fun `ordered set-children comparison normalizes duplicate external references`() {
+        val memberCount = 2048
+        val nodeClass = ClassName("N")
+        val leafClass = ClassName("L")
+        val leafId = memberCount * 2
+        val graph = ObjectGraph.of(
+            classes = Array(leafId + 1) { if (it < leafId) nodeClass else leafClass },
+            shallow = ULongArray(leafId + 1) { 5U },
+            refs = Array(leafId + 1) { objectId ->
+                if (objectId == leafId) {
+                    intArrayOf()
+                } else {
+                    val ring = objectId / memberCount
+                    val ringBase = ring * memberCount
+                    val next = ringBase + (objectId % memberCount + 1) % memberCount
+                    if (ring == 0) intArrayOf(next, leafId, leafId) else intArrayOf(next, leafId)
+                }
+            },
+        )
+        val selected = graph.select(intArrayOf(0, memberCount))
+        val analysis = selected.analyzeShapes(
+            ShapeRelaxationRules(mapOf(nodeClass to StructuralRelaxation.SET_CHILDREN)),
+        )
+
+        val scc = analysis.result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        val outgoing = analysis.result.edges.single { it.shapeId == scc.id }
+        assertEquals(analysis.result.entry("L").id, outgoing.childShapeId)
+        assertEquals(memberCount.toLong(), outgoing.multiplicity)
+        assertEquals(2L * memberCount, analysis.shapes.relaxationStats.relaxedObjects)
+        assertEquals(memberCount.toLong(), analysis.shapes.relaxationStats.setChildrenHiddenEdges)
+        assertEquals(0, analysis.shapes.relaxationStats.classOnlyHiddenEdges)
+    }
+
+    @Test
+    fun `ordered class-only comparison ignores concealed external references`() {
+        val memberCount = 2048
+        val nodeClass = ClassName("N")
+        val leafClass = ClassName("L")
+        val leafId = memberCount * 2
+        val graph = ObjectGraph.of(
+            classes = Array(leafId + 1) { if (it < leafId) nodeClass else leafClass },
+            shallow = ULongArray(leafId + 1) { 5U },
+            refs = Array(leafId + 1) { objectId ->
+                if (objectId == leafId) {
+                    intArrayOf()
+                } else {
+                    val ring = objectId / memberCount
+                    val ringBase = ring * memberCount
+                    val next = ringBase + (objectId % memberCount + 1) % memberCount
+                    if (ring == 0) intArrayOf(next, leafId) else intArrayOf(next, leafId, leafId)
+                }
+            },
+        )
+        val selected = graph.select(intArrayOf(0, memberCount))
+        val analysis = selected.analyzeShapes(
+            ShapeRelaxationRules(mapOf(nodeClass to StructuralRelaxation.CLASS_ONLY)),
+        )
+
+        val scc = analysis.result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(2L * memberCount, scc.instanceCount)
+        assertEquals(memberCount, scc.sccInstanceSize)
+        assertEquals(memberCount, scc.internalEdgesPerInstance)
+        assertTrue(analysis.result.edges.none { it.shapeId == scc.id })
+        assertEquals(3L * memberCount, analysis.shapes.relaxationStats.classOnlyHiddenEdges)
     }
 
     @Test

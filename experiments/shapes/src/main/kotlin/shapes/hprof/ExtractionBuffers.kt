@@ -115,6 +115,16 @@ class IntSpillReader(path: Path, arena: Arena) {
 
     operator fun get(index: Long): Int =
         segment.get(ValueLayout.JAVA_INT_UNALIGNED, index shl 2)
+
+    fun copyTo(sourceIndex: Long, destination: MemorySegment, destinationIndex: Long, count: Int) {
+        MemorySegment.copy(
+            segment,
+            sourceIndex shl 2,
+            destination,
+            destinationIndex shl 2,
+            count.toLong() shl 2,
+        )
+    }
 }
 
 /**

@@ -3,6 +3,7 @@ package shapes.hprof
 import shapes.graph.AnalysisGraph
 import shapes.graph.ClassName
 import shapes.graph.LeafShapeAggregate
+import shapes.graph.storage.ReferencesRange
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -69,6 +70,13 @@ class HeapGraph internal constructor(
 
     override fun referenceAt(objectId: Int, referenceIndex: Int): Int =
         targetAt(objectId, referenceIndex)
+
+    override fun referenceRange(objectId: Int): ReferencesRange {
+        val row = rowBounds(objectId)
+        return ReferencesRange((row ushr 32).toInt(), row.toInt())
+    }
+
+    override fun referenceAtFlat(flatReferenceIndex: Int): Int = targetAtFlat(flatReferenceIndex)
 
     fun classIndexOf(nodeId: Int): Int =
         classIndices.get(U16, nodeId.toLong() shl 1).toInt() and 0xFFFF

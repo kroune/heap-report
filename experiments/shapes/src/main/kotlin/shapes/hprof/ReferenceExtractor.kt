@@ -176,19 +176,21 @@ internal class ReferenceExtractor(
 
     private fun walkRecords(state: ExtractionState) {
         val file = state.file
-        val identifierSize = file.identifierSize
+        val readers = ThreadLocal.withInitial { file.reader() }
         val chunkCounters = mapChunksParallel(dump.chunks) { chunkIndex, chunk ->
-            val worker = ChunkWorker(state, chunkIndex, identifierSize)
+            val reader = readers.get()
+            val worker = ChunkWorker(state, chunkIndex, reader)
             chunk.forEachRange { start, end ->
+                reader.load(start, end)
                 var offset = start
                 while (offset < end) {
-                    val tag = file.u1(offset)
+                    val tag = reader.u1(offset)
                     offset++
                     offset = when (tag) {
                         HprofSubTag.INSTANCE_DUMP -> worker.instance(offset)
                         HprofSubTag.OBJECT_ARRAY_DUMP -> worker.objectArray(offset)
                         HprofSubTag.PRIMITIVE_ARRAY_DUMP -> worker.primitiveArray(offset)
-                        else -> skipSubRecord(file, tag, offset)
+                        else -> skipSubRecord(reader, tag, offset)
                     }
                 }
             }
@@ -426,8 +428,12 @@ internal class ReferenceExtractor(
                     val targetCount = reader[cursor + 1]
                     cursor += 2
                     val rowStart = offsets.get(U32, denseId.toLong() shl 2).toLong()
-                    for (targetIndex in 0 until targetCount) {
-                        targets.set(U32, (rowStart + targetIndex) shl 2, reader[cursor + targetIndex])
+                    if (targetCount >= 8) {
+                        reader.copyTo(cursor, targets, rowStart, targetCount)
+                    } else {
+                        for (targetIndex in 0 until targetCount) {
+                            targets.set(U32, (rowStart + targetIndex) shl 2, reader[cursor + targetIndex])
+                        }
                     }
                     cursor += targetCount
                 }
@@ -480,11 +486,11 @@ internal class ReferenceExtractor(
 private class ChunkWorker(
     private val state: ExtractionState,
     chunkIndex: Int,
-    private val identifierSize: Int,
+    private val reader: HprofReader,
 ) {
     val counters = ExtractionCounters()
 
-    private val file = state.file
+    private val identifierSize = reader.identifierSize
     private val table = state.table
     private val classStore = state.classStore
     private val plans = state.plans
@@ -513,9 +519,9 @@ private class ChunkWorker(
     fun finish() = spill.close()
 
     fun instance(recordStart: Long): Long {
-        val address = file.id(recordStart)
-        val classAddress = file.id(recordStart + identifierSize + 4)
-        val dataBytes = file.u4(recordStart + identifierSize + 4 + identifierSize)
+        val address = reader.id(recordStart)
+        val classAddress = reader.id(recordStart + identifierSize + 4)
+        val dataBytes = reader.u4(recordStart + identifierSize + 4 + identifierSize)
         val dataStart = recordStart + identifierSize + 4 + identifierSize + 4
 
         val denseId = ownDenseId(address)
@@ -543,7 +549,7 @@ private class ChunkWorker(
         if (plan.isExcludedClassObject) {
             state.setFlag(denseId, ObjectFlags.EXCLUDED)
             for (fieldOffset in hprofClass.referenceFieldOffsets) {
-                val value = file.id(dataStart + fieldOffset)
+                val value = reader.id(dataStart + fieldOffset)
                 if (value != 0L) {
                     counters.rawNonNullRefs++
                     counters.excludedInstanceRefs++
@@ -556,7 +562,7 @@ private class ChunkWorker(
 
         // Mechanics and concealed fields never become edges; keep them for liveness.
         for (fieldOffset in plan.mechanicsOffsets) {
-            val value = file.id(dataStart + fieldOffset)
+            val value = reader.id(dataStart + fieldOffset)
             if (value != 0L) {
                 counters.rawNonNullRefs++
                 counters.mechanicsDropped++
@@ -564,7 +570,7 @@ private class ChunkWorker(
             }
         }
         for (fieldOffset in plan.concealedOffsets) {
-            val value = file.id(dataStart + fieldOffset)
+            val value = reader.id(dataStart + fieldOffset)
             if (value != 0L) {
                 counters.rawNonNullRefs++
                 counters.concealedDropped++
@@ -575,7 +581,7 @@ private class ChunkWorker(
         when (plan.kind) {
             PlanKind.PLAIN -> {
                 for (fieldOffset in plan.readOffsets) {
-                    val value = file.id(dataStart + fieldOffset)
+                    val value = reader.id(dataStart + fieldOffset)
                     if (value != 0L) {
                         counters.rawNonNullRefs++
                         addMainValue(value)
@@ -585,7 +591,7 @@ private class ChunkWorker(
             PlanKind.DROP_EDGES -> {
                 var keptCount = 0
                 for (fieldOffset in plan.readOffsets) {
-                    val value = file.id(dataStart + fieldOffset)
+                    val value = reader.id(dataStart + fieldOffset)
                     if (value != 0L) {
                         counters.rawNonNullRefs++
                         keptValues = ensure(keptValues, keptCount + 1)
@@ -594,7 +600,7 @@ private class ChunkWorker(
                 }
                 var dropCount = 0
                 for (fieldOffset in plan.dropOffsets) {
-                    val value = file.id(dataStart + fieldOffset)
+                    val value = reader.id(dataStart + fieldOffset)
                     if (value != 0L) {
                         counters.rawNonNullRefs++
                         dropValues = ensure(dropValues, dropCount + 1)
@@ -623,7 +629,7 @@ private class ChunkWorker(
                     var linkSlot = 0
                     for (fieldOffset in plan.linkOffsets) {
                         if (linkSlot == MAX_LINK_FIELDS) break
-                        val value = file.id(dataStart + fieldOffset)
+                        val value = reader.id(dataStart + fieldOffset)
                         links.add(if (value == 0L) -1 else table.denseIdOf(value))
                         linkSlot++
                     }
@@ -636,7 +642,7 @@ private class ChunkWorker(
             PlanKind.KEEP_ONLY -> {
                 var keptCount = 0
                 for (fieldOffset in plan.keepOffsets) {
-                    val value = file.id(dataStart + fieldOffset)
+                    val value = reader.id(dataStart + fieldOffset)
                     if (value != 0L) {
                         keptValues = ensure(keptValues, keptCount + 1)
                         keptValues[keptCount++] = value
@@ -645,7 +651,7 @@ private class ChunkWorker(
                 if (keptCount == 0) {
                     // Replicates keepNamedTargets: nothing retained passes everything through.
                     for (fieldOffset in plan.readOffsets) {
-                        val value = file.id(dataStart + fieldOffset)
+                        val value = reader.id(dataStart + fieldOffset)
                         if (value != 0L) {
                             counters.rawNonNullRefs++
                             addMainValue(value)
@@ -654,7 +660,7 @@ private class ChunkWorker(
                 } else {
                     var emittedCount = 0
                     for (fieldOffset in plan.readOffsets) {
-                        val value = file.id(dataStart + fieldOffset)
+                        val value = reader.id(dataStart + fieldOffset)
                         if (value == 0L) continue
                         counters.rawNonNullRefs++
                         if (contains(keptValues, keptCount, value)) {
@@ -674,7 +680,7 @@ private class ChunkWorker(
             }
             PlanKind.NO_EDGES -> {
                 for (fieldOffset in plan.readOffsets) {
-                    val value = file.id(dataStart + fieldOffset)
+                    val value = reader.id(dataStart + fieldOffset)
                     if (value != 0L) {
                         counters.rawNonNullRefs++
                         counters.projectionDropped++
@@ -701,7 +707,7 @@ private class ChunkWorker(
             var seedCount = 0
             expandSeeds = ensure(expandSeeds, plan.expandOffsets.size)
             for (fieldOffset in plan.expandOffsets) {
-                val value = file.id(dataStart + fieldOffset)
+                val value = reader.id(dataStart + fieldOffset)
                 if (value == 0L) continue
                 counters.rawNonNullRefs++
                 val target = table.denseIdOf(value)
@@ -728,9 +734,9 @@ private class ChunkWorker(
     }
 
     fun objectArray(recordStart: Long): Long {
-        val address = file.id(recordStart)
-        val count = file.u4(recordStart + identifierSize + 4)
-        val classAddress = file.id(recordStart + identifierSize + 4 + 4)
+        val address = reader.id(recordStart)
+        val count = reader.u4(recordStart + identifierSize + 4)
+        val classAddress = reader.id(recordStart + identifierSize + 4 + 4)
         val elementsStart = recordStart + identifierSize + 4 + 4 + identifierSize
 
         val denseId = ownDenseId(address)
@@ -749,7 +755,7 @@ private class ChunkWorker(
         when (plan.kind) {
             PlanKind.OBJECT_ARRAY -> {
                 for (elementIndex in 0 until count) {
-                    val value = file.id(elementsStart + elementIndex * identifierSize)
+                    val value = reader.id(elementsStart + elementIndex * identifierSize)
                     if (value != 0L) {
                         counters.rawNonNullRefs++
                         addMainValue(value)
@@ -760,7 +766,7 @@ private class ChunkWorker(
             PlanKind.ENTRY_ARRAY_SET -> {
                 dedupSet.clear()
                 for (elementIndex in 0 until count) {
-                    val value = file.id(elementsStart + elementIndex * identifierSize)
+                    val value = reader.id(elementsStart + elementIndex * identifierSize)
                     if (value == 0L) continue
                     counters.rawNonNullRefs++
                     if (dedupSet.add(value)) {
@@ -776,7 +782,7 @@ private class ChunkWorker(
                 var elementCount = 0
                 keptValues = ensure(keptValues, count.toInt())
                 for (elementIndex in 0 until count) {
-                    val value = file.id(elementsStart + elementIndex * identifierSize)
+                    val value = reader.id(elementsStart + elementIndex * identifierSize)
                     if (value == 0L) continue
                     counters.rawNonNullRefs++
                     val target = table.denseIdOf(value)
@@ -806,9 +812,9 @@ private class ChunkWorker(
     }
 
     fun primitiveArray(recordStart: Long): Long {
-        val address = file.id(recordStart)
-        val count = file.u4(recordStart + identifierSize + 4)
-        val elementType = file.u1(recordStart + identifierSize + 4 + 4)
+        val address = reader.id(recordStart)
+        val count = reader.u4(recordStart + identifierSize + 4)
+        val elementType = reader.u1(recordStart + identifierSize + 4 + 4)
         val elementSize = HprofType.byteSize(elementType, identifierSize)
 
         val denseId = ownDenseId(address)

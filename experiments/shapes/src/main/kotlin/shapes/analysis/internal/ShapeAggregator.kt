@@ -23,7 +23,7 @@ internal class ShapeAggregator(
         val shallowMaximums = ULongArray(shapeCount)
         val rootCounts = LongArray(shapeCount)
         val rootMembership = BitSet(graph.size)
-        for (rootId in rootIds) rootMembership.set(rootId)
+        val rootShapeIds = IntArray(rootIds.size)
 
         for ((leafOrdinal, aggregate) in graph.leafShapes.withIndex()) {
             val internalId = collapse.leafShapeInternalIds[leafOrdinal]
@@ -36,6 +36,17 @@ internal class ShapeAggregator(
                 shallowMaximums[internalId] = aggregate.shallowMax
             }
             rootCounts[internalId] += aggregate.rootCount
+        }
+
+        for (rootIndex in rootIds.indices) {
+            val rootId = rootIds[rootIndex]
+            val componentId = components.assignment.componentOf(rootId)
+            val shapeId = collapse.shapeOfComponent[componentId]
+            rootShapeIds[rootIndex] = shapeId
+            if (!rootMembership.get(rootId)) {
+                rootMembership.set(rootId)
+                rootCounts[shapeId]++
+            }
         }
 
         for (componentId in 0 until components.members.count) {
@@ -54,7 +65,6 @@ internal class ShapeAggregator(
                 shallowTotals[shapeId] += shallowSize
                 if (shallowSize < shallowMinimums[shapeId]) shallowMinimums[shapeId] = shallowSize
                 if (shallowSize > shallowMaximums[shapeId]) shallowMaximums[shapeId] = shallowSize
-                if (rootMembership.get(objectId)) rootCounts[shapeId]++
             }
         }
 
@@ -75,12 +85,7 @@ internal class ShapeAggregator(
             )
         }
         val edges = createEdges(shapes, publicIdByInternalId)
-        val rootsHistogram = createRootsHistogram(
-            rootIds,
-            components,
-            collapse,
-            publicIdByInternalId,
-        )
+        val rootsHistogram = createRootsHistogram(rootShapeIds, publicIdByInternalId)
         return ShapeAnalysisResult(graph.totalObjectCount, entries, edges, rootsHistogram)
     }
 
@@ -226,15 +231,11 @@ internal class ShapeAggregator(
     }
 
     private fun createRootsHistogram(
-        rootIds: IntArray,
-        components: StronglyConnectedComponents,
-        collapse: CanonicalShapes,
+        rootShapeIds: IntArray,
         publicIdByInternalId: IntArray,
     ): Map<Int, Long> {
         val histogram = HashMap<Int, Long>()
-        for (rootId in rootIds) {
-            val componentId = components.assignment.componentOf(rootId)
-            val internalShapeId = collapse.shapeOfComponent[componentId]
+        for (internalShapeId in rootShapeIds) {
             histogram.merge(publicIdByInternalId[internalShapeId], 1L, Long::plus)
         }
         return histogram

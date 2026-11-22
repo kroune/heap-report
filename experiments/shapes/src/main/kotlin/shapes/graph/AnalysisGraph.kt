@@ -1,5 +1,7 @@
 package shapes.graph
 
+import shapes.graph.storage.ReferencesRange
+
 /** Aggregates of one folded leaf class, pre-collapsed during extraction. */
 class LeafShapeAggregate(
     val classIndex: Int,
@@ -46,4 +48,10 @@ interface AnalysisGraph {
     fun referenceCount(objectId: Int): Int
 
     fun referenceAt(objectId: Int, referenceIndex: Int): Int
+
+    /** Flat bounds of an object's outbound row; an empty row has `start == end`. */
+    fun referenceRange(objectId: Int): ReferencesRange
+
+    /** Target at a flat index in [referenceRange], including negative folded-leaf targets. */
+    fun referenceAtFlat(flatReferenceIndex: Int): Int
 }

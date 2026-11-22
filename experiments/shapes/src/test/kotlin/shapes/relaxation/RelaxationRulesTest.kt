@@ -299,6 +299,44 @@ class RelaxationRulesTest {
         assertEquals(5, analysis.shapes.relaxationStats.relaxedObjects)
     }
 
+    @Test
+    fun `class-only singleton without self-loop interns as leaf with exact hidden-edge counters`() {
+        val analysis = analyzeClassOnlySingleton(withSelfLoop = false)
+
+        val relaxed = analysis.result.entries.single { it.label == "Relaxed" }
+        assertEquals(ShapeKind.LEAF, relaxed.kind)
+        assertEquals(2, analysis.shapes.relaxationStats.classOnlyHiddenEdges)
+        assertEquals(2, analysis.shapes.relaxationStats.relaxedObjects)
+        assertEquals(0, analysis.shapes.relaxationStats.setChildrenHiddenEdges)
+        assertTrue(analysis.result.edges.none { it.shapeId == relaxed.id })
+    }
+
+    @Test
+    fun `class-only singleton self-loop keeps cyclic payload and excludes internal hidden edges`() {
+        val analysis = analyzeClassOnlySingleton(withSelfLoop = true)
+
+        val relaxed = analysis.result.entries.single { it.kind == ShapeKind.SCC }
+        assertEquals(1, relaxed.internalEdgesPerInstance)
+        assertEquals(1, relaxed.members.orEmpty().single().internalConnections.single().multiplicity)
+        assertEquals(2, analysis.shapes.relaxationStats.classOnlyHiddenEdges)
+        assertEquals(2, analysis.shapes.relaxationStats.relaxedObjects)
+        assertEquals(0, analysis.shapes.relaxationStats.setChildrenHiddenEdges)
+        assertTrue(analysis.result.edges.none { it.shapeId == relaxed.id })
+    }
+
+    private fun analyzeClassOnlySingleton(withSelfLoop: Boolean) = ObjectGraph.of(
+        classes = arrayOf(ClassName("State"), ClassName("Relaxed"), ClassName("Root")),
+        shallow = ulongArrayOf(5U, 10U, 20U),
+        refs = arrayOf(
+            intArrayOf(),
+            if (withSelfLoop) intArrayOf(1, 0, 0) else intArrayOf(0, 0),
+            intArrayOf(1),
+        ),
+        roots = intArrayOf(2),
+    ).analyzeShapes(
+        rules(ClassName("Relaxed") to StructuralRelaxation.CLASS_ONLY),
+    )
+
     private fun rules(
         vararg rules: Pair<ClassName, StructuralRelaxation>,
     ) = ShapeRelaxationRules(mapOf(*rules))

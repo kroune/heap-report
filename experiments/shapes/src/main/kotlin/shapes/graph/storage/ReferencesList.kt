@@ -49,6 +49,8 @@ class ReferencesList internal constructor(expectedObjects: Int = 0, expectedRefe
         return flatReferences[range.start + referenceIndex]
     }
 
+    fun getReferenceAtFlat(flatReferenceIndex: Int): Int = flatReferences[flatReferenceIndex]
+
     fun markImmutable() {
         immutable = true
         if (referenceOffsets.size != storedObjectCount) {

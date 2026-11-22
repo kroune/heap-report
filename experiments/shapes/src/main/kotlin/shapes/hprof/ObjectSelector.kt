@@ -8,7 +8,13 @@ import shapes.hprof.ObjectReferences.Companion.EXTRA_FLAG
 import shapes.hprof.ObjectReferences.Companion.PROJ_FLAG
 import shapes.hprof.ObjectReferences.Companion.TARGET_MASK
 import shapes.phase
+import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicLongArray
 
 private val logger = KotlinLogging.logger {}
 
@@ -30,8 +36,8 @@ sealed interface Selection {
 
 /**
  * Stage 3 of extraction: GC-root liveness with the class-statics fixpoint,
- * scope marking, leaf folding and in-place compaction to the dense analysis
- * graph. Takes ownership of the receiver.
+ * scope marking, leaf folding and compaction to the dense analysis graph.
+ * Takes ownership of the receiver.
  */
 fun ObjectReferences.select(selection: Selection, log: KLogger = logger): HeapGraph =
     log.phase(
@@ -43,7 +49,11 @@ internal class ObjectSelector(
     private val references: ObjectReferences,
     selection: Selection,
     private val log: KLogger,
+    private val parallelism: Int = 0,
 ) {
+    init {
+        require(parallelism >= 0)
+    }
     private val objectCount = references.objectCount
     private val classBase = references.classTargetBase
     private val offsets = references.offsets
@@ -64,7 +74,15 @@ internal class ObjectSelector(
 
     // ------------------------------------------------------------------ liveness
 
-    private fun markLive(markScope: Boolean): Long {
+    internal fun markLive(markScope: Boolean): Long {
+        val workers = if (parallelism > 0) parallelism else Runtime.getRuntime().availableProcessors()
+        if (workers <= 1 || parallelism == 0 && objectCount < MIN_PARALLEL_OBJECTS) {
+            return markLiveSerial(markScope)
+        }
+        return ParallelLiveness(references, markScope, workers).markLive()
+    }
+
+    private fun markLiveSerial(markScope: Boolean): Long {
         val classStore = references.classes
         val classLive = BooleanArray(classStore.size)
         val graphClassFired = BooleanArray(graphClasses.size + 1)
@@ -126,7 +144,7 @@ internal class ObjectSelector(
     // ------------------------------------------------------------------ scope
 
     /** Marks the SCOPE flag; returns scope roots (dense ids). */
-    private fun selectScope(): IntArray {
+    internal fun selectScope(): IntArray {
         if (scopeClassName == null) {
             // Whole-heap scope roots: GC-root targets plus class statics —
             // exactly the objects the liveness walk was seeded with. They
@@ -234,6 +252,16 @@ internal class ObjectSelector(
 
     // ------------------------------------------------------------------ compaction
 
+    private class CompactionResult(
+        val offsets: MemorySegment,
+        val targets: MemorySegment,
+        val shallowOverrides: LongArray,
+        val shallowOverrideCount: Int,
+        val totalEdgeCount: Long,
+        val foldedLeafEdges: Long,
+        val strippedExcluded: Long,
+    )
+
     private fun compact(leafState: LeafFoldState, scopeRoots: IntArray): HeapGraph {
         // Rank structure over kept objects for target renumbering.
         val keptBits = leafState.keptBits
@@ -248,6 +276,56 @@ internal class ObjectSelector(
         val nodeCount = running
 
         val newClassIdx = references.graphArena.allocate(maxOf(nodeCount.toLong(), 1) shl 1)
+        val result = compactSerial(leafState, keptBits, rankPrefix, nodeCount, newClassIdx)
+        log.info {
+            "compact: $nodeCount nodes, ${result.totalEdgeCount} edges " +
+                "(${result.foldedLeafEdges} to leaves, ${result.strippedExcluded} stripped)"
+        }
+
+        // Leaf-folded root objects are not nodes; they drop out of the root
+        // id list (their fold aggregates keep rootCount separately).
+        val rootIdList = IntArrayList(scopeRoots.size)
+        for (root in scopeRoots) {
+            if (keptBits[root ushr 6] and (1L shl (root and 63)) != 0L) {
+                rootIdList.add(rankOf(keptBits, rankPrefix, root))
+            }
+        }
+
+        return HeapGraph(
+            arena = references.graphArena,
+            nodeCount = nodeCount,
+            classNames = graphClasses.names,
+            offsets = result.offsets,
+            targets = result.targets,
+            classIndices = newClassIdx,
+            classShallowSizes = graphClasses.shallowSizes,
+            instanceShallowOverrides = graphClasses.instanceShallowOverrides,
+            shallowOverrides = result.shallowOverrides,
+            shallowOverrideCount = result.shallowOverrideCount,
+            leafShapes = leafState.leafShapes.map { stats ->
+                LeafShapeAggregate(
+                    classIndex = stats.classIndex,
+                    instanceCount = stats.instanceCount,
+                    shallowTotal = stats.shallowTotal.toULong(),
+                    shallowMin = stats.shallowMin.toULong(),
+                    shallowMax = stats.shallowMax.toULong(),
+                    rootCount = stats.rootCount,
+                )
+            },
+            roots = rootIdList.toIntArray(),
+            totalObjectCount = nodeCount.toLong() + leafState.foldedObjects,
+            totalEdgeCount = result.totalEdgeCount,
+            sourceObjectCount = objectCount.toLong(),
+        )
+    }
+
+    private fun compactSerial(
+        leafState: LeafFoldState,
+        keptBits: LongArray,
+        rankPrefix: IntArray,
+        nodeCount: Int,
+        newClassIdx: MemorySegment,
+    ): CompactionResult {
         val pairs = leafState.sortedShallowPairs
         var pairCursor = 0
         var overrideCount = 0
@@ -298,45 +376,14 @@ internal class ObjectSelector(
         }
         offsets.set(U32, newId.toLong() shl 2, writeCursor.toInt())
         check(newId == nodeCount)
-        log.info {
-            "compact: $nodeCount nodes, $writeCursor edges " +
-                "($foldedLeafEdges to leaves, $strippedExcluded stripped)"
-        }
-
-        // Leaf-folded root objects are not nodes; they drop out of the root
-        // id list (their fold aggregates keep rootCount separately).
-        val rootIdList = IntArrayList(scopeRoots.size)
-        for (root in scopeRoots) {
-            if (keptBits[root ushr 6] and (1L shl (root and 63)) != 0L) {
-                rootIdList.add(rankOf(keptBits, rankPrefix, root))
-            }
-        }
-
-        return HeapGraph(
-            arena = references.graphArena,
-            nodeCount = nodeCount,
-            classNames = graphClasses.names,
+        return CompactionResult(
             offsets = offsets,
             targets = targets,
-            classIndices = newClassIdx,
-            classShallowSizes = graphClasses.shallowSizes,
-            instanceShallowOverrides = graphClasses.instanceShallowOverrides,
             shallowOverrides = pairs,
             shallowOverrideCount = overrideCount,
-            leafShapes = leafState.leafShapes.map { stats ->
-                LeafShapeAggregate(
-                    classIndex = stats.classIndex,
-                    instanceCount = stats.instanceCount,
-                    shallowTotal = stats.shallowTotal.toULong(),
-                    shallowMin = stats.shallowMin.toULong(),
-                    shallowMax = stats.shallowMax.toULong(),
-                    rootCount = stats.rootCount,
-                )
-            },
-            roots = rootIdList.toIntArray(),
-            totalObjectCount = nodeCount.toLong() + leafState.foldedObjects,
             totalEdgeCount = writeCursor,
-            sourceObjectCount = objectCount.toLong(),
+            foldedLeafEdges = foldedLeafEdges,
+            strippedExcluded = strippedExcluded,
         )
     }
 
@@ -348,8 +395,194 @@ internal class ObjectSelector(
 
     private companion object {
         private val U32 = ValueLayout.JAVA_INT_UNALIGNED
+        private const val MIN_PARALLEL_OBJECTS = 16 * 1024
     }
 }
+
+private class ParallelLiveness(
+    private val references: ObjectReferences,
+    private val markScope: Boolean,
+    workerCount: Int,
+) {
+    private val classBase = references.classTargetBase
+    private val classStore = references.classes
+    private val graphClasses = references.graphClasses
+    private val staticTargets = references.classStatics
+    private val liveBits = AtomicLongArray((references.objectCount + 63) ushr 6)
+    private val classLive = AtomicIntegerArray(classStore.size)
+    private val graphClassFired = AtomicIntegerArray(graphClasses.size + 1)
+    private val blockPool = FrontierBlockPool()
+    private val workers = Array(workerCount) { Worker() }
+
+    fun markLive(): Long {
+        for (target in references.roots) workers[0].fireReference(target)
+
+        var frontier = drainFrontier()
+        val executor = Executors.newFixedThreadPool(workers.size)
+        try {
+            while (frontier.size > 0) {
+                for (worker in workers) worker.frontier = frontier
+                val results = executor.invokeAll(workers.asList())
+                for (result in results) result.get()
+
+                val completed = frontier
+                frontier = drainFrontier()
+                blockPool.recycle(completed.blocks)
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+        return workers.sumOf { it.liveCount }
+    }
+
+    private fun drainFrontier(): ParallelFrontier {
+        val blocks = ArrayList<IntArray>()
+        val ends = IntArrayList()
+        var total = 0
+        for (worker in workers) total = worker.output.drainTo(blocks, ends, total)
+        return ParallelFrontier(blocks.toTypedArray(), ends.toIntArray())
+    }
+
+    private fun claimLive(denseId: Int): Boolean {
+        val wordIndex = denseId ushr 6
+        val mask = 1L shl (denseId and 63)
+        var current = liveBits.get(wordIndex)
+        while (current and mask == 0L) {
+            if (liveBits.compareAndSet(wordIndex, current, current or mask)) return true
+            current = liveBits.get(wordIndex)
+        }
+        return false
+    }
+
+    private inner class Worker : Callable<Unit> {
+        val output = IntBlockBuilder(blockPool)
+        var liveCount = 0L
+        lateinit var frontier: ParallelFrontier
+
+        override fun call() {
+            while (true) {
+                val start = frontier.nextBatch.getAndAdd(BATCH_SIZE)
+                if (start >= frontier.size) return
+                processRange(start, minOf(start + BATCH_SIZE, frontier.size))
+            }
+        }
+
+        private fun processRange(start: Int, end: Int) {
+            var flat = start
+            var blockIndex = frontier.blockIndex(flat)
+            while (flat < end) {
+                val blockStart = if (blockIndex == 0) 0 else frontier.ends[blockIndex - 1]
+                val block = frontier.blocks[blockIndex]
+                val count = minOf(end - flat, frontier.ends[blockIndex] - flat)
+                val offset = flat - blockStart
+                for (index in offset until offset + count) processNode(block[index])
+                flat += count
+                blockIndex++
+            }
+        }
+
+        private fun processNode(node: Int) {
+            fireGraphClass(references.classIndexOf(node))
+            val rowStart = references.rowStart(node)
+            val rowEnd = references.rowEnd(node)
+            for (flat in rowStart until rowEnd) {
+                fireReference(references.targetAt(flat) and TARGET_MASK)
+            }
+        }
+
+        fun fireReference(target: Int) {
+            if (target >= classBase) {
+                fireClass(target - classBase)
+            } else if (claimLive(target)) {
+                references.markClaimedLive(target, markScope)
+                output.push(target)
+                liveCount++
+            }
+        }
+
+        private fun fireGraphClass(graphIndex: Int) {
+            if (graphClassFired.get(graphIndex) != 0) return
+            if (!graphClassFired.compareAndSet(graphIndex, 0, 1)) return
+            for (storeIndex in graphClasses.storeClassesByGraphClass[graphIndex]) fireClass(storeIndex)
+        }
+
+        private fun fireClass(storeIndex: Int) {
+            var cursor = storeIndex
+            while (cursor >= 0) {
+                if (classLive.get(cursor) != 0) return
+                if (!classLive.compareAndSet(cursor, 0, 1)) return
+                for (target in staticTargets[cursor]) fireReference(target)
+                cursor = classStore[cursor].superIndex
+            }
+        }
+    }
+
+    private companion object {
+        private const val BATCH_SIZE = 1024
+    }
+}
+
+private class ParallelFrontier(
+    val blocks: Array<IntArray>,
+    val ends: IntArray,
+) {
+    val size = ends.lastOrNull() ?: 0
+    val nextBatch = AtomicInteger()
+
+    fun blockIndex(flat: Int): Int {
+        var low = 0
+        var high = ends.lastIndex
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (flat < ends[middle]) high = middle else low = middle + 1
+        }
+        return low
+    }
+}
+
+private class IntBlockBuilder(private val pool: FrontierBlockPool) {
+    private val blocks = ArrayList<IntArray>()
+    private val sizes = IntArrayList()
+
+    fun push(value: Int) {
+        if (blocks.isEmpty() || sizes.getInt(sizes.lastIndex) == FRONTIER_BLOCK_SIZE) {
+            blocks.add(pool.acquire())
+            sizes.add(0)
+        }
+        val blockIndex = blocks.lastIndex
+        val offset = sizes.getInt(blockIndex)
+        blocks[blockIndex][offset] = value
+        sizes[blockIndex] = offset + 1
+    }
+
+    fun drainTo(destination: ArrayList<IntArray>, ends: IntArrayList, totalStart: Int): Int {
+        var total = totalStart
+        for (index in blocks.indices) {
+            destination.add(blocks[index])
+            total += sizes.getInt(index)
+            ends.add(total)
+        }
+        blocks.clear()
+        sizes.clear()
+        return total
+    }
+}
+
+private class FrontierBlockPool {
+    private val freeBlocks = ArrayDeque<IntArray>()
+
+    fun acquire(): IntArray = synchronized(freeBlocks) {
+        freeBlocks.removeFirstOrNull()
+    } ?: IntArray(FRONTIER_BLOCK_SIZE)
+
+    fun recycle(blocks: Array<IntArray>) {
+        synchronized(freeBlocks) {
+            for (block in blocks) freeBlocks.addLast(block)
+        }
+    }
+}
+
+private const val FRONTIER_BLOCK_SIZE = 16 * 1024
 
 /** Unbounded int FIFO over recycled 1 Mi-entry blocks. */
 internal class IntRingQueue {

@@ -800,6 +800,122 @@ class HprofGraphExtractorTest {
         assertEquals(3L, graph.totalObjectCount)
     }
 
+    private fun buildAddressTable(
+        chunks: List<List<Long>>,
+        presorted: Boolean,
+    ): ObjectAddressTable {
+        val addresses = chunks.flatten()
+        require(addresses.isNotEmpty())
+        return Arena.ofShared().use { arena ->
+            val buffers = chunks.map { chunk ->
+                AddressBuffer(arena).apply {
+                    for (address in chunk) add(address)
+                }
+            }
+            ObjectAddressTable.build(
+                buffers,
+                addresses.minOrNull()!!,
+                addresses.maxOrNull()!!,
+                presorted = presorted,
+            )
+        }
+    }
+
+    private fun assertDifferentialAddressLookup(
+        chunks: List<List<Long>>,
+        extraProbes: LongArray = longArrayOf(),
+    ) {
+        val sorted = chunks.flatten().sorted()
+        val unique = sorted.zipWithNext().none { (first, second) -> first == second }
+        val legacy = buildAddressTable(chunks, presorted = false)
+        val optimized = buildAddressTable(chunks, presorted = true)
+        legacy.use { reference ->
+            optimized.use { candidate ->
+                assertEquals(reference.objectCount, candidate.objectCount)
+                fun check(probe: Long) {
+                    val expected = reference.denseIdOf(probe)
+                    if (unique) {
+                        val rank = sorted.binarySearch(probe)
+                        assertEquals(if (rank >= 0) rank else -1, expected, "legacy address $probe")
+                    }
+                    assertEquals(expected, candidate.denseIdOf(probe), "address $probe")
+                }
+                for (probe in sorted.first() - 600L..sorted.last() + 600L) check(probe)
+                for (probe in longArrayOf(Long.MIN_VALUE, -1, 0, Long.MAX_VALUE)) check(probe)
+                for (probe in extraProbes) check(probe)
+            }
+        }
+    }
+
+    @Test
+    fun `aligned occupancy ranks match binary search around every span boundary`() {
+        val base = 0x1_0000_0000L
+        val span = 1L shl ObjectAddressTable.SPAN_SHIFT
+        val chunks = listOf(
+            listOf(base, base + 8),
+            listOf(base + 16, base + span - 8),
+            emptyList(),
+            listOf(base + span, base + 2 * span - 16, base + 2 * span - 8),
+            listOf(base + 4 * span),
+            listOf(base + 4 * span + 8, base + 5 * span - 8),
+        )
+        assertDifferentialAddressLookup(
+            chunks,
+            extraProbes = longArrayOf(
+                base - span,
+                base + 6 * span,
+                base + (1L shl 62),
+            ),
+        )
+    }
+
+    @Test
+    fun `aligned occupancy ranks cover four byte identifier bounds and slot 63`() {
+        val base = 0xFFFF_F000L
+        val chunks = listOf(
+            listOf(base, base + 504),
+            listOf(base + 512, base + 1016),
+            listOf(base + 4080, base + 4088),
+        )
+        assertDifferentialAddressLookup(
+            chunks,
+            extraProbes = longArrayOf(
+                base - 1,
+                0xFFFF_FFF9L,
+                0xFFFF_FFFFL,
+                0x1_0000_0000L,
+            ),
+        )
+    }
+
+    @Test
+    fun `unsupported presorted addresses rebuild through binary search without aliasing`() {
+        val base = 0x1_0000_0000L
+        val cases = listOf(
+            "unaligned" to listOf(
+                listOf(base, base + 8),
+                listOf(base + 17, base + 504),
+            ),
+            "duplicate within buffer" to listOf(
+                listOf(base, base, base + 504),
+            ),
+            "duplicate across buffers" to listOf(
+                listOf(base, base + 8),
+                listOf(base + 8, base + 16),
+            ),
+            "unordered within buffer" to listOf(
+                listOf(base + 512, base, base + 504),
+            ),
+            "unordered across buffers" to listOf(
+                listOf(base + 512, base + 520),
+                listOf(base, base + 8),
+            ),
+        )
+        for ((_, chunks) in cases) {
+            assertDifferentialAddressLookup(chunks, longArrayOf(base - 1, base + 1024))
+        }
+    }
+
     @Test
     fun `address ranks are stable across spans and source buffers`() {
         val addresses = longArrayOf(4096, 511, 512, 1023, 0, 255, 256, 2048, 2049, 1024)

@@ -1,6 +1,7 @@
 plugins {
     kotlin("jvm") version "2.4.10"
     kotlin("plugin.serialization") version "2.4.10"
+    kotlin("kapt") version "2.4.10"
     application
 }
 
@@ -17,6 +18,15 @@ dependencies {
     implementation("org.slf4j:slf4j-api:2.0.17")
     runtimeOnly("ch.qos.logback:logback-classic:1.6.8")
     testImplementation(kotlin("test"))
+    testImplementation("org.openjdk.jmh:jmh-core:1.37")
+    kaptTest("org.openjdk.jmh:jmh-generator-annprocess:1.37")
+}
+
+kapt {
+    javacOptions {
+        option("--enable-preview")
+        option("--release", "21")
+    }
 }
 
 kotlin {
@@ -45,6 +55,28 @@ application {
     mainClass.set("shapes.MainKt")
     // Direct CLI runs stay bounded; the backend sizes each analysis explicitly.
     applicationDefaultJvmArgs = listOf("-Xmx2g")
+}
+
+tasks.register<JavaExec>("jmh") {
+    group = "benchmark"
+    description = "Runs isolated HPROF reader and SCC collapse benchmarks."
+    dependsOn("testClasses")
+    classpath = sourceSets.test.get().runtimeClasspath +
+        files(layout.buildDirectory.dir("tmp/kapt3/classes/test"))
+    mainClass.set("org.openjdk.jmh.Main")
+    val requestedArguments = providers.gradleProperty("jmhArgs")
+        .map { it.trim().split(Regex("\\s+")).filter(String::isNotEmpty) }
+    argumentProviders.add(
+        org.gradle.process.CommandLineArgumentProvider {
+            requestedArguments.orElse(listOf("HprofReadBenchmark|ShapeCollapseBenchmark")).get()
+        },
+    )
+    providers.gradleProperty("benchmarkHprof")
+        .orElse(providers.environmentVariable("SHAPES_BENCHMARK_HPROF"))
+        .orNull?.let { path ->
+            systemProperty("SHAPES_BENCHMARK_HPROF", path)
+            environment("SHAPES_BENCHMARK_HPROF", path)
+        }
 }
 
 // Fat jar for the heap-report backend integration (SHAPES_JAR).

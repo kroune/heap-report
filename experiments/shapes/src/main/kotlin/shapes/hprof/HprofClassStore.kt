@@ -64,11 +64,15 @@ class HprofClassStore private constructor(
 
     /** All classes whose chain contains any of [rootIndices]. */
     fun subtypesOf(rootIndices: Collection<Int>): BooleanArray {
+        val roots = BooleanArray(classes.size)
+        for (rootIndex in rootIndices) {
+            if (rootIndex in classes.indices) roots[rootIndex] = true
+        }
         val matches = BooleanArray(classes.size)
         for (classIndex in classes.indices) {
             var cursor = classIndex
             while (cursor >= 0) {
-                if (cursor in rootIndices) {
+                if (roots[cursor]) {
                     matches[classIndex] = true
                     break
                 }

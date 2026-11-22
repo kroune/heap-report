@@ -124,8 +124,8 @@ internal class ShallowOverrideBuffers(
  * projection-dropped edge that class-scope selection still traverses; the
  * remaining bits are a dense id or `classTargetBase + store class index`.
  *
- * [select] takes ownership: it compacts the rows in place and hands the graph
- * arena to the resulting [HeapGraph].
+ * [select] takes ownership: it compacts the rows and hands the graph arena
+ * to the resulting [HeapGraph].
  */
 class ObjectReferences internal constructor(
     val objectCount: Int,
@@ -160,12 +160,16 @@ class ObjectReferences internal constructor(
     }
 
     internal fun markLive(denseId: Int, markScope: Boolean): Boolean {
+        if (flagsOf(denseId) and ObjectFlags.LIVE != 0) return false
+        markClaimedLive(denseId, markScope)
+        return true
+    }
+
+    internal fun markClaimedLive(denseId: Int, markScope: Boolean) {
         val current = flagsOf(denseId)
-        if (current and ObjectFlags.LIVE != 0) return false
         var updated = current or ObjectFlags.LIVE
         if (markScope && current and ObjectFlags.EXCLUDED == 0) updated = updated or ObjectFlags.SCOPE
         flags.set(ValueLayout.JAVA_BYTE, denseId.toLong(), updated.toByte())
-        return true
     }
 
     internal fun classIndexOf(denseId: Int): Int =

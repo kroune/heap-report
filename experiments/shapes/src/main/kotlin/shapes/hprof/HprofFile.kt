@@ -38,6 +38,11 @@ class HprofFile private constructor(
 
     fun utf8(offset: Long, length: Int): String {
         val bytes = ByteArray(length)
+        copyTo(offset, bytes, length)
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    internal fun copyTo(offset: Long, destination: ByteArray, length: Int) {
         var read = 0
         while (read < length) {
             val sourceOffset = offset + read
@@ -45,15 +50,18 @@ class HprofFile private constructor(
             val position = (sourceOffset and REGION_MASK).toInt()
             val count = minOf(length - read, region.capacity() - position)
             region.position(position)
-            region.get(bytes, read, count)
+            region.get(destination, read, count)
             read += count
         }
-        return String(bytes, Charsets.UTF_8)
     }
+
+    internal fun reader(bufferCapacity: Int = DEFAULT_READ_BUFFER_CAPACITY): HprofReader =
+        HprofReader(this, bufferCapacity)
 
     override fun close() = arena.close()
 
     companion object {
+        private const val DEFAULT_READ_BUFFER_CAPACITY = 2 shl 20
         private val U4 = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.BIG_ENDIAN)
 
         private const val HEADER_PREFIX = "JAVA PROFILE "
@@ -103,6 +111,111 @@ class HprofFile private constructor(
             }
         }
     }
+}
+
+/** Reusable bounded worker view; ranges larger than the buffer use mapped reads. */
+internal class HprofReader(
+    private val file: HprofFile,
+    bufferCapacity: Int,
+) {
+    val identifierSize: Int = file.identifierSize
+
+    private val bytes: ByteArray
+    private val buffer: ByteBuffer
+    private var windowStart = 0L
+    private var direct = false
+
+    init {
+        require(bufferCapacity > 0) { "read buffer capacity must be positive" }
+        bytes = ByteArray(bufferCapacity)
+        buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+    }
+
+    fun load(start: Long, end: Long) {
+        val length = end - start
+        require(length >= 0) { "invalid read range $start..$end" }
+        direct = length > bytes.size
+        if (!direct) {
+            file.copyTo(start, bytes, length.toInt())
+            windowStart = start
+        }
+    }
+
+    fun u1(offset: Long): Int =
+        if (direct) file.u1(offset) else buffer.get(index(offset)).toInt() and 0xFF
+
+    fun u2(offset: Long): Int =
+        if (direct) file.u2(offset) else buffer.getShort(index(offset)).toInt() and 0xFFFF
+
+    fun u4(offset: Long): Long =
+        if (direct) file.u4(offset) else buffer.getInt(index(offset)).toLong() and 0xFFFFFFFFL
+
+    fun u8(offset: Long): Long =
+        if (direct) file.u8(offset) else buffer.getLong(index(offset))
+
+    fun id(offset: Long): Long =
+        if (identifierSize == 8) u8(offset) else u4(offset)
+
+    private fun index(offset: Long): Int = (offset - windowStart).toInt()
+}
+
+/** Advances past one heap sub-record without interpreting it. */
+internal fun skipSubRecord(reader: HprofReader, tag: Int, bodyStart: Long): Long {
+    val identifierSize = reader.identifierSize
+    return when (tag) {
+        HprofSubTag.CLASS_DUMP -> {
+            var offset = classDumpFieldSection(reader, bodyStart)
+            val fieldCount = reader.u2(offset)
+            offset += 2
+            offset + fieldCount.toLong() * (identifierSize + 1)
+        }
+        HprofSubTag.ROOT_UNKNOWN,
+        HprofSubTag.ROOT_STICKY_CLASS,
+        HprofSubTag.ROOT_MONITOR_USED -> bodyStart + identifierSize
+        HprofSubTag.ROOT_JNI_GLOBAL -> bodyStart + 2L * identifierSize
+        HprofSubTag.ROOT_JNI_LOCAL,
+        HprofSubTag.ROOT_JAVA_FRAME,
+        HprofSubTag.ROOT_THREAD_OBJECT -> bodyStart + identifierSize + 8
+        HprofSubTag.ROOT_NATIVE_STACK,
+        HprofSubTag.ROOT_THREAD_BLOCK -> bodyStart + identifierSize + 4
+        HprofSubTag.INSTANCE_DUMP -> {
+            val dataBytes = reader.u4(bodyStart + identifierSize + 4 + identifierSize)
+            bodyStart + identifierSize + 4 + identifierSize + 4 + dataBytes
+        }
+        HprofSubTag.OBJECT_ARRAY_DUMP -> {
+            val count = reader.u4(bodyStart + identifierSize + 4)
+            bodyStart + identifierSize + 4 + 4 + identifierSize + count * identifierSize
+        }
+        HprofSubTag.PRIMITIVE_ARRAY_DUMP -> {
+            val count = reader.u4(bodyStart + identifierSize + 4)
+            val elementType = reader.u1(bodyStart + identifierSize + 4 + 4)
+            bodyStart + identifierSize + 4 + 4 + 1 +
+                count * HprofType.byteSize(elementType, identifierSize)
+        }
+        else -> throw IllegalStateException(
+            "unknown heap sub-record tag 0x${tag.toString(16)} at $bodyStart"
+        )
+    }
+}
+
+private fun classDumpFieldSection(reader: HprofReader, bodyStart: Long): Long {
+    val identifierSize = reader.identifierSize
+    var offset = bodyStart + identifierSize + 4 + identifierSize.toLong() * 6 + 4
+
+    val constantCount = reader.u2(offset)
+    offset += 2
+    repeat(constantCount) {
+        val type = reader.u1(offset + 2)
+        offset += 2 + 1 + HprofType.byteSize(type, identifierSize)
+    }
+
+    val staticCount = reader.u2(offset)
+    offset += 2
+    repeat(staticCount) {
+        val type = reader.u1(offset + identifierSize)
+        offset += identifierSize + 1 + HprofType.byteSize(type, identifierSize)
+    }
+    return offset
 }
 
 /** Top-level HPROF record tags used by extraction. */

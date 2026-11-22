@@ -22,7 +22,7 @@ internal class CanonicalShapes(
 /**
  * Bottom-up structural collapse over the condensation DAG: one sweep in
  * component order (reverse topological), where every component is interned
- * once all of its children are. Singletons go through the acyclic interner,
+ * once all of its children are. Acyclic singletons go through the acyclic interner,
  * small cycles through WL refinement and full-key interning, large cycles
  * through the lazy signature path.
  */
@@ -42,6 +42,7 @@ internal class ShapeCollapser(
 
         // Folded leaf classes become LEAF shapes up front, through the same
         // interner, so class-only relaxed objects merge with them exactly.
+        val leafShapeByClass = IntArray(graph.classNames.size) { -1 }
         val leafShapeInternalIds = IntArray(graph.leafShapes.size) { leafOrdinal ->
             val classIndex = graph.leafShapes[leafOrdinal].classIndex
             acyclicInterner.intern(
@@ -51,8 +52,23 @@ internal class ShapeCollapser(
                 ShapeKind.LEAF,
                 EMPTY_EDGES,
                 0,
-            ).internalId
+            ).internalId.also { leafShapeByClass[classIndex] = it }
         }
+
+        fun internLeaf(objectId: Int): AcyclicShape {
+            val classIndex = graph.classIndex(objectId)
+            val cachedId = leafShapeByClass[classIndex]
+            if (cachedId >= 0) return shapes[cachedId] as LeafShape
+            return acyclicInterner.intern(
+                shapes,
+                classIndex,
+                graph.classNames[classIndex],
+                ShapeKind.LEAF,
+                EMPTY_EDGES,
+                0,
+            ).also { leafShapeByClass[classIndex] = it.internalId }
+        }
+
         val edgeComparator = Comparator<ChildShapeReference> { first, second ->
             val childComparison = compareChildShapeIds(
                 shapes,
@@ -77,21 +93,24 @@ internal class ShapeCollapser(
         var childShapeIds = IntArray(64)
         var packedChildEdges = LongArray(64)
 
-        for (componentId in 0 until components.members.count) {
+        try {
+            for (componentId in 0 until components.members.count) {
             val memberCount = components.members.size(componentId)
             val shape = if (memberCount == 1) {
                 val objectId = components.members.singletonMember(componentId)
-                val relaxation = relaxations.relaxationOf(objectId)
-                val referenceCount = graph.referenceCount(objectId)
-                var hasSelfLoop = false
-                var childCount = 0
-                for (referenceIndex in 0 until referenceCount) {
-                    val targetId = graph.referenceAt(objectId, referenceIndex)
-                    if (targetId == objectId) {
-                        hasSelfLoop = true
-                        break
-                    }
-                    if (relaxation != StructuralRelaxation.CLASS_ONLY) {
+                val relaxation = relaxations.relaxationOf(objectId, componentId)
+                if (components.members.singletonHasSelfLoop(componentId)) {
+                    cyclicCollapser.collapse(intArrayOf(objectId))
+                } else if (relaxation == StructuralRelaxation.CLASS_ONLY) {
+                    relaxationStats.relaxedObjects++
+                    relaxationStats.classOnlyHiddenEdges += graph.referenceCount(objectId)
+                    internLeaf(objectId)
+                } else {
+                    val referenceRange = graph.referenceRange(objectId)
+                    val referenceCount = referenceRange.size
+                    var childCount = 0
+                    for (flatReferenceIndex in referenceRange.start until referenceRange.end) {
+                        val targetId = graph.referenceAtFlat(flatReferenceIndex)
                         if (childCount == childShapeIds.size) {
                             childShapeIds = childShapeIds.copyOf(maxOf(referenceCount, childShapeIds.size * 2))
                             packedChildEdges = LongArray(childShapeIds.size)
@@ -108,24 +127,10 @@ internal class ShapeCollapser(
                         }
                         childShapeIds[childCount++] = childShapeId
                     }
-                }
 
-                if (hasSelfLoop) {
-                    cyclicCollapser.collapse(intArrayOf(objectId))
-                } else {
                     if (relaxation != StructuralRelaxation.EXACT) relaxationStats.relaxedObjects++
-                    if (referenceCount == 0 || relaxation == StructuralRelaxation.CLASS_ONLY) {
-                        if (relaxation == StructuralRelaxation.CLASS_ONLY) {
-                            relaxationStats.classOnlyHiddenEdges += referenceCount
-                        }
-                        acyclicInterner.intern(
-                            shapes,
-                            graph.classIndex(objectId),
-                            graph.className(objectId),
-                            ShapeKind.LEAF,
-                            packedChildEdges,
-                            0,
-                        )
+                    if (referenceCount == 0) {
+                        internLeaf(objectId)
                     } else {
                         sortChildShapeIds(shapes, childShapeIds, childCount)
                         val setChildren = relaxation == StructuralRelaxation.SET_CHILDREN
@@ -169,6 +174,9 @@ internal class ShapeCollapser(
                         "maxProbe=${acyclicInterner.maxProbe}"
                 }
             }
+            }
+        } finally {
+            cyclicCollapser.close()
         }
         return CanonicalShapes(shapes, shapeOfComponent, leafShapeInternalIds, relaxationStats)
     }

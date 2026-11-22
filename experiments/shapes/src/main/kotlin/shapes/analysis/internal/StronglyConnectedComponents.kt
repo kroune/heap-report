@@ -8,6 +8,7 @@ import java.lang.foreign.ValueLayout
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.BitSet
 
 /**
  * Object-to-component mapping; the sign-encoded working representation is
@@ -71,6 +72,7 @@ internal class ComponentMembers(
     @PublishedApi internal val multiMemberIds: IntArray,
     @PublishedApi internal val assignment: ComponentAssignment,
     @PublishedApi internal val scopeSize: Int,
+    private val singletonSelfLoops: BitSet,
 ) {
     fun size(componentId: Int): Int {
         val descriptor = descriptors[componentId]
@@ -81,6 +83,10 @@ internal class ComponentMembers(
     }
 
     fun singletonMember(componentId: Int): Int = descriptors[componentId]
+
+    fun isScanned(componentId: Int): Boolean = descriptors[componentId] == SCANNED_COMPONENT
+
+    fun singletonHasSelfLoop(componentId: Int): Boolean = singletonSelfLoops.get(componentId)
 
     inline fun forEachMember(componentId: Int, action: (objectId: Int) -> Unit) {
         val descriptor = descriptors[componentId]
@@ -124,9 +130,12 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
         var nodeStack = IntArray(INITIAL_STACK_CAPACITY)
         var lowLinkStack = IntArray(INITIAL_STACK_CAPACITY)
         var nextReferenceStack = IntArray(INITIAL_STACK_CAPACITY)
+        var referenceEndStack = IntArray(INITIAL_STACK_CAPACITY)
+        var selfLoopStack = BooleanArray(INITIAL_STACK_CAPACITY)
         var dfsStackSize = 0
         var nextDfsIndex = 0
         var componentCount = 0
+        val singletonSelfLoops = BitSet()
 
         for (startObjectId in 0 until graph.size) {
             if (dfsIndexAndComponent.get(startObjectId) != UNVISITED) continue
@@ -138,20 +147,26 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
             nodeStack = ensureCapacity(nodeStack, dfsStackSize + 1)
             lowLinkStack = ensureCapacity(lowLinkStack, dfsStackSize + 1)
             nextReferenceStack = ensureCapacity(nextReferenceStack, dfsStackSize + 1)
+            referenceEndStack = ensureCapacity(referenceEndStack, dfsStackSize + 1)
+            selfLoopStack = ensureCapacity(selfLoopStack, dfsStackSize + 1)
             nodeStack[dfsStackSize] = startObjectId
             lowLinkStack[dfsStackSize] = nextDfsIndex - 1
-            nextReferenceStack[dfsStackSize] = 0
+            val referenceRange = graph.referenceRange(startObjectId)
+            nextReferenceStack[dfsStackSize] = referenceRange.start
+            referenceEndStack[dfsStackSize] = referenceRange.end
+            selfLoopStack[dfsStackSize] = false
             dfsStackSize++
 
             while (dfsStackSize > 0) {
                 val frameIndex = dfsStackSize - 1
                 val objectId = nodeStack[frameIndex]
-                val referenceIndex = nextReferenceStack[frameIndex]
+                val referenceCursor = nextReferenceStack[frameIndex]
 
-                if (referenceIndex < graph.referenceCount(objectId)) {
-                    nextReferenceStack[frameIndex] = referenceIndex + 1
-                    val targetId = graph.referenceAt(objectId, referenceIndex)
+                if (referenceCursor < referenceEndStack[frameIndex]) {
+                    nextReferenceStack[frameIndex] = referenceCursor + 1
+                    val targetId = graph.referenceAtFlat(referenceCursor)
                     if (targetId < 0) continue
+                    if (targetId == objectId) selfLoopStack[frameIndex] = true
 
                     val targetState = dfsIndexAndComponent.get(targetId)
                     if (targetState == UNVISITED) {
@@ -162,9 +177,14 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
                         nodeStack = ensureCapacity(nodeStack, dfsStackSize + 1)
                         lowLinkStack = ensureCapacity(lowLinkStack, dfsStackSize + 1)
                         nextReferenceStack = ensureCapacity(nextReferenceStack, dfsStackSize + 1)
+                        referenceEndStack = ensureCapacity(referenceEndStack, dfsStackSize + 1)
+                        selfLoopStack = ensureCapacity(selfLoopStack, dfsStackSize + 1)
                         nodeStack[dfsStackSize] = targetId
                         lowLinkStack[dfsStackSize] = nextDfsIndex - 1
-                        nextReferenceStack[dfsStackSize] = 0
+                        val targetReferenceRange = graph.referenceRange(targetId)
+                        nextReferenceStack[dfsStackSize] = targetReferenceRange.start
+                        referenceEndStack[dfsStackSize] = targetReferenceRange.end
+                        selfLoopStack[dfsStackSize] = false
                         dfsStackSize++
                     } else if (targetState >= 0 && targetState < lowLinkStack[frameIndex]) {
                         lowLinkStack[frameIndex] = targetState
@@ -185,13 +205,21 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
                         componentSize++
                         if (memberId == objectId) break
                     }
+                    if (componentSize == 1 && selfLoopStack[frameIndex]) {
+                        singletonSelfLoops.set(componentCount)
+                    }
                     componentSizes[componentCount] = componentSize
                     componentCount++
                 }
             }
         }
 
-        val members = groupMembers(dfsIndexAndComponent, componentCount, componentSizes)
+        val members = groupMembers(
+            dfsIndexAndComponent,
+            componentCount,
+            componentSizes,
+            singletonSelfLoops,
+        )
         return StronglyConnectedComponents(dfsIndexAndComponent, members)
     }
 
@@ -199,6 +227,7 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
         assignment: ComponentAssignment,
         componentCount: Int,
         descriptors: ComponentIntArray,
+        singletonSelfLoops: BitSet,
     ): ComponentMembers {
         var multiMemberComponentCount = 0
         var scannedComponentCount = 0
@@ -246,10 +275,16 @@ internal class ComponentFinder(private val graph: AnalysisGraph) {
             multiMemberIds,
             assignment,
             graph.size,
+            singletonSelfLoops,
         )
     }
 
     private fun ensureCapacity(values: IntArray, requiredSize: Int): IntArray {
+        if (requiredSize <= values.size) return values
+        return values.copyOf(maxOf(requiredSize, values.size + (values.size ushr 1)))
+    }
+
+    private fun ensureCapacity(values: BooleanArray, requiredSize: Int): BooleanArray {
         if (requiredSize <= values.size) return values
         return values.copyOf(maxOf(requiredSize, values.size + (values.size ushr 1)))
     }
