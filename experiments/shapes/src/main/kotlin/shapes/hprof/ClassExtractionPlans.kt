@@ -1,5 +1,6 @@
 package shapes.hprof
 
+import io.github.oshai.kotlinlogging.KLogger
 import shapes.graph.ClassName
 import shapes.relaxation.FieldConcealmentRules
 
@@ -344,11 +345,11 @@ internal object ClassExtractionPlans {
         classStore: HprofClassStore,
         concealmentRules: FieldConcealmentRules,
         filterReferenceMechanics: Boolean,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ): Array<ClassExtractionPlan> {
         val referenceRoots = classStore.requireByName(JAVA_LANG_REF_REFERENCE)
         val isReferenceSubtype = classStore.subtypesOf(referenceRoots)
-        progress("plans: ${referenceRoots.size} java.lang.ref.Reference class dumps")
+        progress.info { "plans: ${referenceRoots.size} java.lang.ref.Reference class dumps" }
 
         val mechanicsNames = if (filterReferenceMechanics) {
             REFERENCE_MECHANICS_FIELDS
@@ -361,7 +362,7 @@ internal object ClassExtractionPlans {
         for ((ruleClassName, fields) in concealmentRules.fieldsByClass) {
             val ruleRoots = classStore.requireByName(ruleClassName.name)
             if (ruleRoots.isEmpty()) {
-                progress("plans: WARNING conceal rule ${ruleClassName.name} matches no class")
+                progress.warn { "plans: WARNING conceal rule ${ruleClassName.name} matches no class" }
                 continue
             }
             val matches = classStore.subtypesOf(ruleRoots)
@@ -372,7 +373,7 @@ internal object ClassExtractionPlans {
                     matchCount++
                 }
             }
-            progress("plans: conceal ${ruleClassName.name}+subclasses=$matchCount drop $fields")
+            progress.info { "plans: conceal ${ruleClassName.name}+subclasses=$matchCount drop $fields" }
         }
         for (patternRule in concealmentRules.fieldsByPattern) {
             val patternRoots = ArrayList<Int>()
@@ -382,10 +383,10 @@ internal object ClassExtractionPlans {
                 }
             }
             if (patternRoots.isEmpty()) {
-                progress(
+                progress.warn {
                     "plans: WARNING conceal rule regex:${patternRule.pattern.pattern} " +
                         "matches no class"
-                )
+                }
                 continue
             }
             val matches = classStore.subtypesOf(patternRoots)
@@ -397,10 +398,10 @@ internal object ClassExtractionPlans {
                     matchCount++
                 }
             }
-            progress(
+            progress.info {
                 "plans: conceal regex:${patternRule.pattern.pattern}+subclasses=$matchCount " +
                     "drop ${patternRule.fields}"
-            )
+            }
         }
 
         return Array(classStore.size) { classIndex ->

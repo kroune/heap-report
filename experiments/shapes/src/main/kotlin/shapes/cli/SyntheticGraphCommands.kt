@@ -17,6 +17,6 @@ internal class AnalyzeSyntheticGraphCommand : ShapesCommand(
     private val verifyInvariants by option("--verify", help = "Verify analyzer invariants").flag()
 
     override fun run() {
-        drive { runDemo(DemoConfig(moduleCount, verifyInvariants), ::println) }
+        drive { runDemo(DemoConfig(moduleCount, verifyInvariants)) }
     }
 }

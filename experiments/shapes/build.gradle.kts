@@ -12,7 +12,10 @@ dependencies {
     implementation("com.github.ajalt.clikt:clikt-jvm:5.1.0")
     implementation("com.dynatrace.hash4j:hash4j:0.31.0")
     implementation("it.unimi.dsi:fastutil:8.5.16")
+    implementation("io.github.oshai:kotlin-logging-jvm:8.0.7")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.slf4j:slf4j-api:2.0.17")
+    runtimeOnly("ch.qos.logback:logback-classic:1.6.8")
     testImplementation(kotlin("test"))
 }
 

@@ -3,10 +3,11 @@ package shapes.cli
 // Investigation tooling, parked during the pipeline refactoring. Both reports
 // read a graph plus its components, so they come back as drivers over the
 // cached outputs of `graph.findComponents()` once per-stage persistence
-// exists; until then nothing wires them in. The code below is kept verbatim
-// (minus the first package line) and compiles as a nested block comment.
+// exists; until then nothing wires them in. The code below is kept as a
+// nested block comment.
 /*
 
+import io.github.oshai.kotlinlogging.KLogger
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap
 import shapes.analysis.internal.StronglyConnectedComponents
 import shapes.analysis.internal.StronglyConnectedComponentsFinder
@@ -30,7 +31,7 @@ internal object SccClassMatrixReport {
         path: Path,
         graph: AnalysisGraph,
         components: StronglyConnectedComponents,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ) {
         val componentIds = (0 until components.members.count)
             .filter { components.members.size(it) >= MIN_MEMBERS }
@@ -40,7 +41,7 @@ internal object SccClassMatrixReport {
         Files.newBufferedWriter(path).use { writer ->
             for (componentId in componentIds) {
                 val memberCount = components.members.size(componentId)
-                progress("scc-report: component $componentId, $memberCount members")
+                progress.info { "scc-report: component $componentId, $memberCount members" }
 
                 val classCount = graph.classNames.size
                 val membersByClass = LongArray(classCount)
@@ -100,7 +101,7 @@ internal object SccClassMatrixReport {
                     }
             }
         }
-        progress("scc-report written: $path")
+        progress.info { "scc-report written: $path" }
     }
 }
 
@@ -116,7 +117,7 @@ internal object SccEdgeDropProbe {
     fun run(
         graph: AnalysisGraph,
         spec: String,
-        progress: (String) -> Unit,
+        progress: KLogger,
         reportPath: Path? = null,
         splitSpec: String? = null,
         anchorClass: String? = null,
@@ -130,11 +131,11 @@ internal object SccEdgeDropProbe {
             .filter { it > 1 }
             .sortedDescending()
         val inCycles = sizes.sumOf { it.toLong() }
-        progress(
+        progress.info {
             "probe [$spec]:\n" +
                 "  components>1: ${sizes.size}, objects in cycles: $inCycles\n" +
                 "  top sizes: ${sizes.take(12).joinToString(", ")}"
-        )
+        }
         if (reportPath != null) {
             SccClassMatrixReport.write(reportPath, probeGraph, components, progress)
         }
@@ -158,7 +159,7 @@ internal object SccEdgeDropProbe {
         probeGraph: AnalysisGraph,
         components: StronglyConnectedComponents,
         anchorPattern: Regex,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ) {
         val giant = (0 until components.members.count).maxByOrNull { components.members.size(it) }
             ?: return
@@ -209,13 +210,13 @@ internal object SccEdgeDropProbe {
             val start = anchors[witness * (anchors.size / 3)]
             val other = bfs(start) { isAnchorClass[graph.classIndex(it)] && it != start }
             if (other < 0) {
-                progress("  witness $witness: anchor #$start reaches no other anchor")
+                progress.info { "  witness $witness: anchor #$start reaches no other anchor" }
                 continue
             }
             val forward = pathOf(other)
             val back = bfs(other) { it == start }
             val backward = if (back < 0) "      (no path back)" else pathOf(back)
-            progress("  witness $witness forward:\n$forward\n  witness $witness back:\n$backward")
+            progress.info { "  witness $witness forward:\n$forward\n  witness $witness back:\n$backward" }
         }
     }
 
@@ -231,7 +232,7 @@ internal object SccEdgeDropProbe {
         probeGraph: AnalysisGraph,
         components: StronglyConnectedComponents,
         anchorPattern: Regex,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ) {
         val giant = (0 until components.members.count).maxByOrNull { components.members.size(it) }
             ?: return
@@ -241,7 +242,7 @@ internal object SccEdgeDropProbe {
         components.members.forEachMember(giant) { objectId ->
             if (isAnchorClass[graph.classIndex(objectId)]) anchors.add(objectId)
         }
-        progress("  anchors in giant: ${anchors.size}")
+        progress.info { "  anchors in giant: ${anchors.size}" }
         if (anchors.isEmpty()) return
 
         val none = -1
@@ -305,13 +306,13 @@ internal object SccEdgeDropProbe {
         val sharedLines = (0 until classCount).filter { sharedByClass[it] > 0 }
             .sortedByDescending { sharedByClass[it] }.take(40)
             .joinToString("\n") { "    ${sharedByClass[it]}\t${graph.classNames[it].name}" }
-        progress(
+        progress.info {
             "  attribution: shared=$sharedCount unreached=$noneCount\n" +
                 "  shared objects by class:\n$sharedLines\n" +
                 "  DIRECT anchor-X -> anchor-Y edges ($directCount):\n${lines(direct, 60)}\n" +
                 "  shared -> anchor-X edges ($outOfSharedCount):\n${lines(outOfShared, 60)}\n" +
                 "  anchor-X -> shared edges ($intoSharedCount):\n${lines(intoShared, 30)}"
-        )
+        }
     }
 
     /**
@@ -324,7 +325,7 @@ internal object SccEdgeDropProbe {
         probeGraph: AnalysisGraph,
         components: StronglyConnectedComponents,
         splitSpec: String,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ) {
         val giant = (0 until components.members.count).maxByOrNull { components.members.size(it) }
             ?: return
@@ -359,9 +360,9 @@ internal object SccEdgeDropProbe {
                 "    ${entry.longValue}\t${graph.classNames[(entry.longKey ushr 32).toInt()].name}" +
                     " -> ${graph.classNames[entry.longKey.toInt()].name}"
             }
-        progress(
+        progress.info {
             "  big pieces: ${bigPiece.count { it }}, core-to-core edges in giant component: $crossing\n$lines"
-        )
+        }
     }
 
     private fun dropping(graph: AnalysisGraph, spec: String): AnalysisGraph {

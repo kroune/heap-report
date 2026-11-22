@@ -16,3 +16,4 @@ node_modules/
 web/dist/
 coverage/
 *.tsbuildinfo
+experiments/shapes/research

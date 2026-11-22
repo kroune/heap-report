@@ -1,6 +1,7 @@
 package shapes.analysis
 
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.analysis.internal.CanonicalShapes
 import shapes.analysis.internal.ComponentFinder
 import shapes.analysis.internal.ObjectRelaxations
@@ -11,6 +12,8 @@ import shapes.analysis.internal.StronglyConnectedComponents
 import shapes.graph.AnalysisGraph
 import shapes.phase
 import shapes.relaxation.ShapeRelaxationRules
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * Shape analysis is a dataflow over one fixed graph: every stage takes the
@@ -23,14 +26,14 @@ import shapes.relaxation.ShapeRelaxationRules
  */
 
 /** Strongly connected components in reverse topological order. */
-internal fun AnalysisGraph.findComponents(log: Log): StronglyConnectedComponents =
+internal fun AnalysisGraph.findComponents(log: KLogger = logger): StronglyConnectedComponents =
     log.phase("scc", { "${it.members.count} components" }) { ComponentFinder(this)() }
 
 /** Per-object effective relaxation: class rules plus the observability cascade. */
 internal fun AnalysisGraph.relax(
     components: StronglyConnectedComponents,
     rules: ShapeRelaxationRules,
-    log: Log,
+    log: KLogger = logger,
 ): ObjectRelaxations = log.phase(
     "relax",
     { "${it.unobservableObjects} objects below concealed edges relaxed to class rows" },
@@ -40,7 +43,7 @@ internal fun AnalysisGraph.relax(
 internal fun AnalysisGraph.collapse(
     components: StronglyConnectedComponents,
     relaxations: ObjectRelaxations,
-    log: Log,
+    log: KLogger = logger,
 ): CanonicalShapes = log.phase("cons", { "${it.shapes.size} shapes" }) {
     ShapeCollapser(this, components, relaxations, log)()
 }
@@ -49,5 +52,5 @@ internal fun AnalysisGraph.collapse(
 internal fun AnalysisGraph.aggregate(
     components: StronglyConnectedComponents,
     shapes: CanonicalShapes,
-    log: Log,
+    log: KLogger = logger,
 ): ShapeAnalysisResult = log.phase("aggregate") { ShapeAggregator(this, components, shapes)() }

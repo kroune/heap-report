@@ -3,9 +3,12 @@ package shapes.hprof
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import it.unimi.dsi.fastutil.longs.LongArrayList
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.phase
 import java.nio.file.Path
+
+private val logger = KotlinLogging.logger {}
 
 /**
  * The indexed dump: everything the file says about identity, nothing about
@@ -46,9 +49,10 @@ class HprofDump internal constructor(
 }
 
 /** Stage 1 of extraction: open and index a dump. */
-fun indexHprof(path: Path, log: Log): HprofDump = log.phase("index") { HprofIndexer(log)(path) }
+fun indexHprof(path: Path, log: KLogger = logger): HprofDump =
+    log.phase("index") { HprofIndexer(log)(path) }
 
-internal class HprofIndexer(private val log: Log) {
+internal class HprofIndexer(private val log: KLogger) {
     operator fun invoke(path: Path): HprofDump {
         val file = HprofFile.open(path)
         try {
@@ -93,11 +97,11 @@ internal class HprofIndexer(private val log: Log) {
         val rankCheckFailures = heap.addressBuffers.indices.count {
             heap.addressBuffers[it].size > 0L && heap.addressesAscending[it] && recordIdBases[it] < 0
         }
-        log(
+        log.info {
             "record ids: $directRecords/${objects.objectCount} in contiguous address-rank chunks " +
                 "(presorted=${presortedBuffers != null}, unorderedChunks=$unorderedChunks, " +
-                "rankCheckFailures=$rankCheckFailures)",
-        )
+                "rankCheckFailures=$rankCheckFailures)"
+        }
         if (rankCheckFailures > 0) {
             for (chunkIndex in heap.addressBuffers.indices) {
                 if (heap.addressBuffers[chunkIndex].size == 0L ||
@@ -105,11 +109,11 @@ internal class HprofIndexer(private val log: Log) {
                 ) continue
                 val firstAddress = heap.firstAddresses[chunkIndex]
                 val lastAddress = heap.lastAddresses[chunkIndex]
-                log(
+                log.info {
                     "rank failure: chunk=$chunkIndex records=${heap.addressBuffers[chunkIndex].size} " +
                         "first=$firstAddress/${objects.denseIdOf(firstAddress)} " +
-                        "last=$lastAddress/${objects.denseIdOf(lastAddress)}",
-                )
+                        "last=$lastAddress/${objects.denseIdOf(lastAddress)}"
+                }
             }
         }
         return HprofDump(
@@ -167,7 +171,7 @@ internal class HprofIndexer(private val log: Log) {
             val classIndex = heap.classStore.indexOf(address)
             if (classIndex >= 0) resolved.add(classTargetBase + classIndex) else dangling++
         }
-        if (dangling > 0) log("roots: $dangling dangling root addresses ignored")
+        if (dangling > 0) log.info { "roots: $dangling dangling root addresses ignored" }
         return resolved.toIntArray()
     }
 

@@ -191,7 +191,7 @@ class ShapeAnalysisTest {
             ),
         )
 
-        val components = graph.findComponents {}
+        val components = graph.findComponents()
         assertEquals(5, components.members.count)
         assertContentEquals(
             intArrayOf(1, 0, 0, 2, 3, 3, 4),

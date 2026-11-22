@@ -1,6 +1,6 @@
 package shapes.analysis.internal
 
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
 import shapes.analysis.ShapeKind
 import shapes.graph.AnalysisGraph
 import shapes.relaxation.ShapeRelaxationStats
@@ -30,7 +30,7 @@ internal class ShapeCollapser(
     private val graph: AnalysisGraph,
     private val components: StronglyConnectedComponents,
     private val relaxations: ObjectRelaxations,
-    private val log: Log,
+    private val log: KLogger,
 ) {
     operator fun invoke(): CanonicalShapes {
         val relaxationStats = ShapeRelaxationStats()
@@ -162,12 +162,12 @@ internal class ShapeCollapser(
 
             if (componentId and 0x7FFFFF == 0x7FFFFF) {
                 val runtime = Runtime.getRuntime()
-                progress(
+                progress.info {
                     "cons: ${componentId + 1}/${components.members.count} comps, " +
                         "${shapes.size} shapes, " +
                         "${(runtime.totalMemory() - runtime.freeMemory()) / 1_000_000} MB used, " +
                         "maxProbe=${acyclicInterner.maxProbe}"
-                )
+                }
             }
         }
         return CanonicalShapes(shapes, shapeOfComponent, leafShapeInternalIds, relaxationStats)

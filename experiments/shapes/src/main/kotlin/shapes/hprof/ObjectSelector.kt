@@ -1,13 +1,16 @@
 package shapes.hprof
 
 import it.unimi.dsi.fastutil.ints.IntArrayList
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.graph.LeafShapeAggregate
 import shapes.hprof.ObjectReferences.Companion.EXTRA_FLAG
 import shapes.hprof.ObjectReferences.Companion.PROJ_FLAG
 import shapes.hprof.ObjectReferences.Companion.TARGET_MASK
 import shapes.phase
 import java.lang.foreign.ValueLayout
+
+private val logger = KotlinLogging.logger {}
 
 /** Which objects of the dump become the analysis graph. */
 sealed interface Selection {
@@ -30,7 +33,7 @@ sealed interface Selection {
  * scope marking, leaf folding and in-place compaction to the dense analysis
  * graph. Takes ownership of the receiver.
  */
-fun ObjectReferences.select(selection: Selection, log: Log): HeapGraph =
+fun ObjectReferences.select(selection: Selection, log: KLogger = logger): HeapGraph =
     log.phase(
         "select",
         { "${it.nodeCount} nodes, ${it.totalEdgeCount} edges, ${it.leafShapes.size} leaf shapes, ${it.totalObjectCount} objects" },
@@ -39,7 +42,7 @@ fun ObjectReferences.select(selection: Selection, log: Log): HeapGraph =
 internal class ObjectSelector(
     private val references: ObjectReferences,
     selection: Selection,
-    private val log: Log,
+    private val log: KLogger,
 ) {
     private val objectCount = references.objectCount
     private val classBase = references.classTargetBase
@@ -295,10 +298,10 @@ internal class ObjectSelector(
         }
         offsets.set(U32, newId.toLong() shl 2, writeCursor.toInt())
         check(newId == nodeCount)
-        log(
+        log.info {
             "compact: $nodeCount nodes, $writeCursor edges " +
                 "($foldedLeafEdges to leaves, $strippedExcluded stripped)"
-        )
+        }
 
         // Leaf-folded root objects are not nodes; they drop out of the root
         // id list (their fold aggregates keep rootCount separately).

@@ -80,7 +80,7 @@ internal class HprofAnalyzeCommand : ShapesCommand(
     // private val sccProbeAnchor by option("--scc-probe-anchor", help = "Class regex of anchor instances; attributes the giant probe component per anchor")
 
     override fun run() {
-        val rules = loadRelaxationRules(relaxationRules, ::println)
+        val rules = loadRelaxationRules(relaxationRules)
         val config = HprofAnalyzeConfig(
             hprof = hprof,
             projection = ProjectionRules(
@@ -99,6 +99,6 @@ internal class HprofAnalyzeCommand : ShapesCommand(
             verifyInvariants = verifyInvariants,
             verifyEdges = verifyEdgeAccounting,
         )
-        drive { runHprofAnalyze(config, ::println) }
+        drive { runHprofAnalyze(config) }
     }
 }

@@ -1,5 +1,6 @@
 package shapes.analysis.internal
 
+import io.github.oshai.kotlinlogging.KLogger
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import shapes.analysis.ShapeDigest
 import shapes.analysis.SccMemberConnection
@@ -362,17 +363,17 @@ internal class CyclicShapeCollapser(
      * beyond [COMPARE_MEMBER_CAP] stay distinct (the conservative direction)
      * with a logged warning.
      */
-    fun collapseLazy(componentId: Int, memberCount: Int, progress: (String) -> Unit): CyclicShape {
+    fun collapseLazy(componentId: Int, memberCount: Int, progress: KLogger): CyclicShape {
         val summary = summarizeComponent(componentId, memberCount)
 
         val bucket = lazyBuckets.getOrPut(summary.signature()) { mutableListOf() }
         var canonicalDigest: ShapeDigest? = null
         if (bucket.isNotEmpty()) {
             if (memberCount <= COMPARE_MEMBER_CAP) {
-                progress(
+                progress.info {
                     "scc-lazy: signature collision at $memberCount members — " +
                         "running WL refinement to adjudicate"
-                )
+                }
                 canonicalDigest = canonicalFormDigest(componentId, memberCount)
                 for (entry in bucket) {
                     val entryDigest = entry.canonicalDigest
@@ -381,10 +382,10 @@ internal class CyclicShapeCollapser(
                     if (entryDigest == canonicalDigest) return entry.shape
                 }
             } else {
-                progress(
+                progress.warn {
                     "scc-lazy: WARNING signature collision at $memberCount members " +
                         "exceeds the WL compare cap — components kept as distinct shapes"
-                )
+                }
             }
         }
 
@@ -471,7 +472,7 @@ internal class CyclicShapeCollapser(
         componentId: Int,
         summary: ComponentSummary,
         bucketOrdinal: Int,
-        progress: (String) -> Unit,
+        progress: KLogger,
     ): CyclicShape {
         val totalEdges = buildList {
             for (childShapeId in summary.externalTotals.indices) {
@@ -506,10 +507,10 @@ internal class CyclicShapeCollapser(
         val memberPayload = if (summary.memberCount <= FULL_PAYLOAD_MEMBER_CAP) {
             val startedAt = System.nanoTime()
             val quotient = quotientMemberPayload(componentId, summary.memberCount)
-            progress(
+            progress.info {
                 "scc-quotient: ${summary.memberCount} members collapsed to " +
                     "${quotient.size} groups in ${(System.nanoTime() - startedAt) / 1_000_000} ms"
-            )
+            }
             quotient
         } else {
             sortedClassIndices

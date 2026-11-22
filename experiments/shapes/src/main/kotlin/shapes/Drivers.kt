@@ -1,5 +1,7 @@
 package shapes
 
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.analysis.aggregate
 import shapes.analysis.collapse
 import shapes.analysis.findComponents
@@ -18,24 +20,26 @@ import shapes.synthetic.SyntheticObjectGraphs
 import shapes.verification.ShapeEdgeAccountingVerifier
 import shapes.verification.ShapeInvariantVerifier
 
+private val logger = KotlinLogging.logger {}
+
 /**
  * The whole program, top to bottom. Extraction is a pipeline (the dump
  * changes representation at every step), analysis is a dataflow over one
  * graph (every step adds a fact about it), and the sinks at the end read
  * whichever facts they report on.
  */
-fun runHprofAnalyze(config: HprofAnalyzeConfig, log: Log) {
+fun runHprofAnalyze(config: HprofAnalyzeConfig, log: KLogger = logger) {
     val references = indexHprof(config.hprof, log).use { dump ->
         dump.extractReferences(config.projection, log)
     }
     references.select(config.selection, log).use { graph ->
         config.extractionStats?.let { path ->
             writeExtractionStats(path, graph, references.counters, config.projection, config.selection)
-            log("extraction stats written: $path")
+            log.info { "extraction stats written: $path" }
         }
         config.edgeHistogram?.let { path ->
             writeEdgeHistogram(path, graph)
-            log("edge histogram written: $path")
+            log.info { "edge histogram written: $path" }
         }
 
         val components = graph.findComponents(log)
@@ -45,12 +49,12 @@ fun runHprofAnalyze(config: HprofAnalyzeConfig, log: Log) {
 
         config.artifact?.let { path ->
             result.writeArtifact(path)
-            log("artifact written: $path")
+            log.info { "artifact written: $path" }
         }
         logRelaxationStats(shapes.relaxationStats, log)
         config.relaxationStats?.let { path ->
             writeJsonReport(path, shapes.relaxationStats)
-            log("relax stats written: $path")
+            log.info { "relax stats written: $path" }
         }
         if (config.verifyEdges) {
             val violations = ShapeEdgeAccountingVerifier.verify(
@@ -67,9 +71,9 @@ fun runHprofAnalyze(config: HprofAnalyzeConfig, log: Log) {
     }
 }
 
-fun runDemo(config: DemoConfig, log: Log) {
+fun runDemo(config: DemoConfig, log: KLogger = logger) {
     val (objects, roots) = SyntheticObjectGraphs.modules(config.moduleCount)
-    log("synthetic heap: ${objects.size} objects, ${roots.size} module roots")
+    log.info { "synthetic heap: ${objects.size} objects, ${roots.size} module roots" }
     val graph = objects.select(roots)
 
     val components = graph.findComponents(log)
@@ -84,13 +88,13 @@ fun runDemo(config: DemoConfig, log: Log) {
     }
 }
 
-private fun logRelaxationStats(stats: ShapeRelaxationStats, log: Log) {
+private fun logRelaxationStats(stats: ShapeRelaxationStats, log: KLogger) {
     if (stats.relaxedObjects > 0) {
-        log(
+        log.info {
             "relax: ${stats.relaxedObjects} relaxed objects; concealed edges: " +
                 "${stats.classOnlyHiddenEdges} (class-only) + " +
                 "${stats.setChildrenHiddenEdges} (set-children)"
-        )
+        }
     }
 }
 
@@ -98,13 +102,13 @@ private fun failOnViolations(
     check: String,
     successMessage: String,
     violations: List<String>,
-    log: Log,
+    log: KLogger,
 ) {
     if (violations.isEmpty()) {
-        log("$check: $successMessage")
+        log.info { "$check: $successMessage" }
         return
     }
-    log("$check: VIOLATIONS:")
-    violations.forEach { log("  - $it") }
+    log.info { "$check: VIOLATIONS:" }
+    violations.forEach { violation -> log.info { "  - $violation" } }
     throw VerificationFailed(check)
 }

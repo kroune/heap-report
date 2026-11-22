@@ -2,7 +2,8 @@ package shapes.hprof
 
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.graph.ClassName
 import shapes.hprof.ObjectReferences.Companion.EXTRA_FLAG
 import shapes.hprof.ObjectReferences.Companion.PROJ_FLAG
@@ -13,13 +14,15 @@ import java.lang.foreign.ValueLayout
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+private val logger = KotlinLogging.logger {}
+
 /**
  * Stage 2 of extraction: one parallel record walk applies the reference
  * filter, concealment and structural projections and spills every object's
  * references per chunk; hash-table chains are expanded against the global
  * link table; the rows are then scattered into one CSR over all objects.
  */
-fun HprofDump.extractReferences(rules: ProjectionRules, log: Log): ObjectReferences =
+fun HprofDump.extractReferences(rules: ProjectionRules, log: KLogger = logger): ObjectReferences =
     log.phase("extract", { "${it.counters}" }) { ReferenceExtractor(this, rules, log)() }
 
 /** Working set of one extraction, indexed by dense object id. */
@@ -130,7 +133,7 @@ internal class ExtractionState(
 internal class ReferenceExtractor(
     private val dump: HprofDump,
     private val rules: ProjectionRules,
-    private val log: Log,
+    private val log: KLogger,
 ) {
     operator fun invoke(): ObjectReferences {
         val plans = ClassExtractionPlans.build(

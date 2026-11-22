@@ -1,6 +1,5 @@
 package shapes.analysis
 
-import shapes.Log
 import shapes.analysis.internal.CanonicalShapes
 import shapes.analysis.internal.ObjectRelaxations
 import shapes.analysis.internal.StronglyConnectedComponents
@@ -19,11 +18,10 @@ internal class Analysis(
 /** The analysis dataflow as tests run it; the graph must already be selected. */
 internal fun AnalysisGraph.analyzeShapes(
     rules: ShapeRelaxationRules = ShapeRelaxationRules(),
-    log: Log = {},
 ): Analysis {
-    val components = findComponents(log)
-    val relaxations = relax(components, rules, log)
-    val shapes = collapse(components, relaxations, log)
-    val result = aggregate(components, shapes, log)
+    val components = findComponents()
+    val relaxations = relax(components, rules)
+    val shapes = collapse(components, relaxations)
+    val result = aggregate(components, shapes)
     return Analysis(this, components, relaxations, shapes, result)
 }

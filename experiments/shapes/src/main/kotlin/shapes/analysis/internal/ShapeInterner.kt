@@ -1,12 +1,13 @@
 package shapes.analysis.internal
 
+import io.github.oshai.kotlinlogging.KLogger
 import shapes.analysis.ShapeKind
 import shapes.analysis.computeShapeDigest
 import shapes.graph.ClassName
 
 /** Exact structural interning for acyclic shapes; digests are not equality keys. */
 internal class ShapeInterner(
-    private val progress: (String) -> Unit,
+    private val progress: KLogger,
 ) {
     private var slots = IntArray(INITIAL_SLOT_COUNT) { EMPTY_SLOT }
     private var internedShapeCount = 0
@@ -148,13 +149,13 @@ internal class ShapeInterner(
         maxProbe = probe
         if (probe < probeReportAt) return
         probeReportAt *= 2
-        progress(
+        progress.info {
             "LONGPROBE $probe: size=$internedShapeCount slots=${slots.size} " +
                 "class=$className($classIndex) childEdges=$childEdgeCount " +
                 "children=${childEdges.take(minOf(6, childEdgeCount)).joinToString { child ->
                     "${child ushr 32}x${child and 0xffffffff}"
                 }}"
-        )
+        }
     }
 
     private companion object {

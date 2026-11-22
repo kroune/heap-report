@@ -18,14 +18,14 @@ class HprofGraphExtractorTest {
     ): HprofExtractionOutput {
         val path = dump.write()
         try {
-            indexHprof(path) {}.use { indexed ->
-                val references = indexed.extractReferences(ProjectionRules(concealmentRules)) {}
+            indexHprof(path).use { indexed ->
+                val references = indexed.extractReferences(ProjectionRules(concealmentRules))
                 val selection = scopeClassName?.let(Selection::ClassClosure)
                     ?: Selection.WholeHeap(foldLeaves)
                 return HprofExtractionOutput(
                     references.counters,
                     references.graphClasses,
-                    references.select(selection) {},
+                    references.select(selection),
                 )
             }
         } finally {

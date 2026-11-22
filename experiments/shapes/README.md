@@ -75,7 +75,7 @@ class and invokes it; a value gets a name and a type only when more than one
 later consumer needs it, and types are named for what they contain.
 
 - `Drivers.kt`, `Configs.kt`, `Log.kt` — the drivers, their resolved
-  configurations, and the progress sink with the `phase` timer.
+  configurations, and the Kotlin Logging `phase` timer.
 - `graph/` — `AnalysisGraph` (the analysis input contract: every node is in
   scope, `roots` are the analysis roots), `ObjectGraph` (compact in-memory
   implementation for tests and demos, with `select(roots)` for the reachable

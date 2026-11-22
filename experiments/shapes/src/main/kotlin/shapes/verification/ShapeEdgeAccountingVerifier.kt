@@ -1,12 +1,15 @@
 package shapes.verification
 
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
+import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.analysis.ShapeAnalysisResult
 import shapes.analysis.internal.CanonicalShapes
 import shapes.analysis.internal.ObjectRelaxations
 import shapes.analysis.internal.StronglyConnectedComponents
 import shapes.graph.AnalysisGraph
 import shapes.relaxation.StructuralRelaxation
+
+private val logger = KotlinLogging.logger {}
 
 /** Full per-reference audit against the internal object-to-shape assignment. */
 internal object ShapeEdgeAccountingVerifier {
@@ -16,7 +19,7 @@ internal object ShapeEdgeAccountingVerifier {
         relaxations: ObjectRelaxations,
         shapes: CanonicalShapes,
         result: ShapeAnalysisResult,
-        log: Log = {},
+        log: KLogger = logger,
     ): List<String> {
         val publicIdByDigest = result.entries.associate { it.digest to it.id }
         val publicIdByInternalId = IntArray(shapes.shapes.size) { internalId ->
@@ -77,10 +80,10 @@ internal object ShapeEdgeAccountingVerifier {
             }
         }
         if (relaxedSourceCount > 0) {
-            log(
+            log.info {
                 "verify-edges: $relaxedSourceCount objects of relaxed classes have their " +
                     "concealed edges accounted by ShapeRelaxationStats instead"
-            )
+            }
         }
 
         nonExemptShapes.removeAll(exemptShapes)

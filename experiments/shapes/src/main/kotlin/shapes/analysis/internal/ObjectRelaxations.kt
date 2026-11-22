@@ -1,6 +1,6 @@
 package shapes.analysis.internal
 
-import shapes.Log
+import io.github.oshai.kotlinlogging.KLogger
 import shapes.graph.AnalysisGraph
 import shapes.relaxation.ShapeRelaxationPolicy
 import shapes.relaxation.ShapeRelaxationRules
@@ -56,11 +56,11 @@ internal class RelaxationResolver(
     private val graph: AnalysisGraph,
     private val components: StronglyConnectedComponents,
     private val rules: ShapeRelaxationRules,
-    private val log: Log,
+    private val log: KLogger,
 ) {
     operator fun invoke(): ObjectRelaxations {
         val policy = ShapeRelaxationPolicy(rules, graph.classNames) { className ->
-            log("relax: WARNING rule for $className matches no class in this graph")
+            log.warn { "relax: WARNING rule for $className matches no class in this graph" }
         }
         val rootIds = graph.roots
         if (policy.isEmpty || rootIds.isEmpty()) {
