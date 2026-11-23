@@ -100,8 +100,11 @@ later consumer needs it, and types are named for what they contain.
 - `report/` — sinks: console summary, JSON reports, extraction stats, edge
   histogram.
 - `cli/` — Clikt commands that parse flags into configs and call a driver.
-  `SccClassMatrixReport.kt` (SCC investigation probes) is parked in a block
-  comment until per-stage persistence lets it run over cached components.
+  `SccClassMatrixReport.kt` (SCC investigation probes) remains parked in a
+  block comment; cached components are now available for a future driver.
+- `cache/` — content fingerprints, checksummed atomic cache files and the
+  analysis-result codec. `hprof/HeapGraphCache.kt` and
+  `analysis/internal/ComponentCache.kt` persist the other cache boundaries.
 - `synthetic/` — synthetic graphs used by demos and tests.
 
 ## Run
@@ -138,6 +141,125 @@ included in the fat JAR.
 Headline result on the synthetic 3000-module heap: 18001 objects collapse
 to 6 shapes, roots histogram is a single row `(synth.Module, 3000)` —
 exactly the spec's target.
+
+## Persistent stage cache
+
+`hprof-analyze` caches by default in `$XDG_CACHE_HOME/shapes`, or
+`~/.cache/shapes` when `XDG_CACHE_HOME` is unset. Use `--cache-dir` to relocate
+it. Three expensive boundaries are persisted:
+
+| stage | cached value | inputs that determine its key |
+| --- | --- | --- |
+| `graph` | selected `HeapGraph` + extraction counters | full HPROF SHA-256, selection/folding, reference filtering and field-concealment semantics |
+| `scc` | component assignment and membership | graph key + SCC implementation version |
+| `analysis` | final aggregates + relaxation statistics | graph key + analyzer relaxation semantics + analysis implementation version |
+
+Changing only `class-only`/`set-children` rules in `relax.tsv` reuses the graph
+and SCCs. Changing concealment rules, the dump, scope, folding or reference
+filtering also invalidates the graph and all descendants. Comments and reasons
+in relaxation TSVs do not invalidate entries: keys contain parsed semantics,
+not incidental formatting. A final analysis hit skips SCC loading as well as
+all analysis phases. `--verify-edges` intentionally bypasses analysis reads so
+it always audits freshly derived intermediate facts (graph and SCC reads still
+apply).
+
+### What each iteration still does
+
+| input / option | reused | work that remains |
+| --- | --- | --- |
+| unchanged inputs, or only TSV comments/reasons changed | graph + final analysis (SCC need not be loaded) | HPROF fingerprint, cache checksum/load, requested output writers |
+| only `class-only` / `set-children` semantics changed | graph + SCC | HPROF fingerprint, graph/SCC checksum and load, relaxation, collapse, aggregation |
+| `conceal-field` / `conceal-field:*` changed | only older matching variants | full HPROF index, extraction and selection, then SCC and analysis |
+| HPROF, `--class`, `--whole-heap`, `--no-fold` or `--raw-references` changed | only older matching variants | the full pipeline for the new graph key |
+| `--refresh-cache analysis` | graph + SCC | relaxation, collapse and aggregation |
+| `--refresh-cache scc` | graph | Tarjan SCC plus relaxation, collapse and aggregation |
+| `--refresh-cache graph` / `all` | none | the full pipeline; refreshed results replace the same-key entries |
+| `--verify-edges` | graph + SCC when available | analysis and edge accounting even when a final-analysis entry exists |
+| only output paths or verification flags changed | all otherwise matching entries | the requested writers/checks; output paths are deliberately absent from cache keys |
+
+Analyzer-rule iteration is therefore not just a JSON rewrite: structural
+collapse still examines the condensation DAG. Unchanged-rule reruns are the
+fast path; analyzer edits skip HPROF extraction and Tarjan, while concealment
+edits skip nothing. The remaining stages are visible in the logs as `relax`,
+`cons` and `aggregate` (plus `scc` when components are recomputed). Cache
+`hit` and `saved` messages report their checksum/load or serialization/write
+time, respectively; `fingerprint` reports the full HPROF hash separately.
+
+### Measured `run-jfr-38` timings
+
+These are single runs on `dumps/run-jfr-38/daemon.hprof` (15,582,180,880
+bytes), each in a fresh JVM with `-Xmx2g`, `-XX:ActiveProcessorCount=4` and no
+JFR. Totals include startup, input hashing, cache I/O and output writing.
+Speedup is relative to the cold run, not a guaranteed speedup on other storage
+or heaps.
+
+| scenario | entries reused | total | speedup vs cold |
+| --- | --- | ---: | ---: |
+| cold: populate graph, SCC and analysis | none | 436.0 s | 1.0× |
+| unchanged baseline, first rerun | graph + analysis | 40.3 s | 10.8× |
+| unchanged baseline, second rerun | graph + analysis | 28.8 s | 15.1× |
+| changed analyzer-only rules | graph + SCC | 143.4 s | 3.0× |
+| rerun of those analyzer rules | graph + analysis | 27.8 s | 15.7× |
+| `--refresh-cache scc` | graph | 157.9 s | 2.8× |
+
+The analyzer-rule benchmark appended one `class-only` rule for a nonexistent
+class. This forces a semantic analysis miss and full downstream analysis while
+preserving the expected output, allowing direct output-equivalence checks. A
+concealment or other graph-affecting edit follows the cold full-pipeline path;
+it was not benchmarked separately.
+
+Individual phases in those runs were:
+
+| phase | cold | analyzer-only edit | forced SCC refresh |
+| --- | ---: | ---: | ---: |
+| full HPROF SHA-256 | 34.9 s | 13.3 s | 14.4 s |
+| graph checksum/load | — | 4.4 s | 4.7 s |
+| HPROF index | 31.1 s | — | — |
+| extraction | 84.0 s | — | — |
+| selection/compaction | 52.6 s | — | — |
+| SCC checksum/load | — | 3.5 s | bypassed |
+| Tarjan SCC | 44.4 s | — | 60.6 s (+ 3.0 s save) |
+| relaxation | 1.8 s | 5.5 s | 0.7 s |
+| structural collapse | 146.0 s | 110.2 s | 68.0 s |
+| aggregation | 5.1 s | 3.6 s | 3.6 s |
+| final-analysis save | — | 0.1 s | 0.1 s |
+
+An analyzer edit avoids indexing, extraction, selection and Tarjan, but still
+pays for collapse and aggregation. A final-analysis hit avoids all of those;
+its remaining mandatory cost is hashing the complete HPROF plus graph and
+analysis cache reads. The measured fingerprint alone ranged from 13.3 to 34.9
+seconds across these runs, so filesystem state and concurrent load make these
+numbers directional rather than stable benchmark promises.
+
+The populated cache occupied 3.3 G for the graph, 1.7 G for SCCs and 37 M for
+two final-analysis variants (`du` sizes). There is no automatic eviction.
+
+Each run fingerprints the complete HPROF rather than trusting path, size or
+mtime. Cache files carry their key and a SHA-256 payload checksum, are written
+to a temporary file and moved atomically. Invalid or incomplete entries are
+ignored, deleted and recomputed; cache write failures only produce a warning.
+Different input variants coexist, and there is no automatic eviction—account
+for this when caching several large heaps.
+
+```bash
+# Recompute only the final analysis, reusing graph and SCC entries:
+java -jar build/libs/shapes-experiment-all.jar hprof-analyze ... \
+  --refresh-cache analysis
+
+# Refresh SCCs and analysis; refresh the graph and both descendants similarly:
+java -jar build/libs/shapes-experiment-all.jar hprof-analyze ... \
+  --refresh-cache scc
+
+# Accepted stages: graph, scc, analysis, all (repeat the option as needed).
+# Bypass every cache read and write:
+java -jar build/libs/shapes-experiment-all.jar hprof-analyze ... --no-cache
+```
+
+When a pipeline's semantics change, bump its corresponding version in
+`cache/CacheKeys.kt`; snapshot-layout changes also have explicit codec magics.
+Tests cover byte-identical cold/warm artifacts and reports, selective
+invalidation and refresh, content-addressed dump copies, corruption recovery,
+and edge verification.
 
 ## Reference-kind filtering and relaxed classes
 
@@ -274,7 +396,8 @@ baseline at both processor counts. The small fresh-JVM run was also identical
 and completed in 5.011 s. Every timing starts a new JVM and includes startup,
 input processing and saving the result; these are not controlled
 cold-filesystem measurements, and OS cache state and external load can vary.
-No cross-run application cache is used.
+These measurements predate persistent caching; no cross-run application cache
+was used for them.
 Optimized runs at Xmx 2g have reached 8.38–11.04 GiB peak RSS, including
 memory-mapped input and file-backed graph pages; RSS varies with OS page
 reclamation. SCC descriptor storage alone removes two 138.7M-entry Java int

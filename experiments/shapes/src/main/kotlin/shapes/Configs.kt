@@ -17,7 +17,35 @@ class HprofAnalyzeConfig(
     val edgeHistogram: Path?,
     val verifyInvariants: Boolean,
     val verifyEdges: Boolean,
+    val cache: HprofCacheConfig = HprofCacheConfig(),
 )
+
+/** Persistent pipeline boundaries, ordered from the HPROF towards the report. */
+enum class HprofCacheStage(internal val cacheName: String) {
+    GRAPH("graph"),
+    SCC("scc"),
+    ANALYSIS("analysis"),
+    ;
+
+    internal val directoryName: String
+        get() = cacheName
+}
+
+class HprofCacheConfig(
+    /** Null disables both cache reads and writes. */
+    val directory: Path? = null,
+    refresh: Set<HprofCacheStage> = emptySet(),
+) {
+    /** Refreshed stages and their downstream stages ignore existing entries; refreshed results are saved. */
+    val refresh: Set<HprofCacheStage> = buildSet {
+        addAll(refresh)
+        if (HprofCacheStage.GRAPH in refresh) {
+            add(HprofCacheStage.SCC)
+            add(HprofCacheStage.ANALYSIS)
+        }
+        if (HprofCacheStage.SCC in refresh) add(HprofCacheStage.ANALYSIS)
+    }
+}
 
 class DemoConfig(
     val moduleCount: Int,

@@ -38,17 +38,17 @@ class HeapGraph internal constructor(
     val nodeCount: Int,
     override val classNames: List<ClassName>,
     /** u32 row offsets, `nodeCount + 1` entries. */
-    private val offsets: MemorySegment,
+    @PublishedApi internal val offsets: MemorySegment,
     /** u32 targets (sign-encoded as described above). */
-    private val targets: MemorySegment,
+    @PublishedApi internal val targets: MemorySegment,
     /** u16 graph class index per node. */
-    private val classIndices: MemorySegment,
+    @PublishedApi internal val classIndices: MemorySegment,
     /** Modeled shallow size per graph class (instances). */
-    private val classShallowSizes: LongArray,
-    private val instanceShallowOverrides: BooleanArray,
+    @PublishedApi internal val classShallowSizes: LongArray,
+    @PublishedApi internal val instanceShallowOverrides: BooleanArray,
     /** Array-node shallow overrides: packed (nodeId << 32 | shallow), sorted. */
-    private val shallowOverrides: LongArray,
-    private val shallowOverrideCount: Int,
+    @PublishedApi internal val shallowOverrides: LongArray,
+    @PublishedApi internal val shallowOverrideCount: Int,
     override val leafShapes: List<LeafShapeAggregate>,
     /** Node ids of analysis roots: class-closure roots, or the liveness seeds of a whole heap. */
     override val roots: IntArray,

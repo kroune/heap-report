@@ -30,7 +30,7 @@ internal class ComponentAssignment(
 /** File-backed primitive array whose resident pages can be reclaimed under pressure. */
 @PublishedApi
 internal class ComponentIntArray(size: Int) {
-    private val values = mapComponentInts(size)
+    @PublishedApi internal val values = mapComponentInts(size)
 
     operator fun get(index: Int): Int =
         values.get(ValueLayout.JAVA_INT_UNALIGNED, index.toLong() shl 2)
@@ -72,7 +72,7 @@ internal class ComponentMembers(
     @PublishedApi internal val multiMemberIds: IntArray,
     @PublishedApi internal val assignment: ComponentAssignment,
     @PublishedApi internal val scopeSize: Int,
-    private val singletonSelfLoops: BitSet,
+    @PublishedApi internal val singletonSelfLoops: BitSet,
 ) {
     fun size(componentId: Int): Int {
         val descriptor = descriptors[componentId]

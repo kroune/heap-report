@@ -1,9 +1,8 @@
 package shapes.cli
 
 // Investigation tooling, parked during the pipeline refactoring. Both reports
-// read a graph plus its components, so they come back as drivers over the
-// cached outputs of `graph.findComponents()` once per-stage persistence
-// exists; until then nothing wires them in. The code below is kept as a
+// read a graph plus its components; the persistent SCC cache now supplies that
+// boundary, but no diagnostic driver is wired in. The code below is kept as a
 // nested block comment.
 /*
 
