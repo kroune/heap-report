@@ -74,7 +74,9 @@ def parse_shp1(path):
     artifacts degrade to "no member graph" instead of failing. ``reachableCount``
     is the real scope population: quotient SCCs conceal members from the
     visible shape counts, but their exact counter is stored in the SMD1
-    relaxation metadata and must be added back here.
+    relaxation metadata and must be added back here. Lambda-inlined objects
+    are likewise included from lambdaInlining metadata; their displayed edges
+    are derived paths rather than raw references.
     """
     with _Reader(path) as reader:
         if reader.read(4, "SHP1 magic") != b"SHP1":
@@ -101,14 +103,14 @@ def parse_shp1(path):
                     f"shape #{shape_id} has invalid label index {label_idx} in {path}")
             count, shallow_total, shallow_min, shallow_max, roots = reader.unpack(
                 ">qqqqq", "shape aggregates")
-            scc_size, internal_edges, per_member = reader.unpack(
+            scc_size, internal_edges, edge_mode = reader.unpack(
                 ">iib", "shape SCC metadata")
             if (count < 0 or roots < 0 or shallow_total < 0 or shallow_min < 0
                     or shallow_max < shallow_min or scc_size <= 0 or internal_edges < 0):
                 raise ShapesArtifactError(f"invalid aggregates for shape #{shape_id} in {path}")
-            if per_member not in (0, 1):
+            if edge_mode not in (0, 1, 2):
                 raise ShapesArtifactError(
-                    f"invalid edgesPerMember value {per_member} for shape #{shape_id} in {path}")
+                    f"invalid edge multiplicity mode {edge_mode} for shape #{shape_id} in {path}")
             shapes.append({
                 "id": shape_id,
                 "digest": ((hi & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big").hex()
@@ -122,7 +124,8 @@ def parse_shp1(path):
                 "roots": roots,
                 "sccSize": scc_size,
                 "internalEdges": internal_edges,
-                "edgesPerMember": bool(per_member),
+                "edgesPerMember": edge_mode == 1,
+                "edgesTotal": edge_mode == 2,
             })
 
         edges = []
@@ -224,11 +227,12 @@ def parse_shp1(path):
 
     collapsed_count = sum(shape["count"] for shape in shapes)
     concealed_count = _concealed_objects(metadata)
+    inlined_count = _inlining_counter(metadata, "inlinedObjects")
     return {
         "shapes": shapes,
         "edges": edges,
         "rootsHistogram": roots_histogram,
-        "reachableCount": collapsed_count + concealed_count,
+        "reachableCount": collapsed_count + concealed_count + inlined_count,
         "analysis": metadata,
     }
 
@@ -259,6 +263,20 @@ def _relaxation_counter(relaxation, name):
     return value
 
 
+def _inlining_counter(metadata, name):
+    if not metadata:
+        return 0
+    inlining = metadata.get("lambdaInlining", {})
+    if inlining is None:
+        return 0
+    if not isinstance(inlining, dict):
+        raise ShapesArtifactError("SHP1 lambda-inlining metadata must be an object")
+    value = inlining.get(name, 0)
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ShapesArtifactError(f"invalid lambda-inlining {name} metadata")
+    return value
+
+
 def _concealed_objects(metadata):
     if not metadata:
         return 0
@@ -278,6 +296,10 @@ def validate_projection(path, metadata):
     counters are included rather than treating the visible graph as raw heap.
     """
     payload = parse_shp1(path)
+    if "lambdaInlining" not in metadata and payload.get("analysis"):
+        # Experimental standalone artifacts carry the transform's exact counters.
+        metadata = dict(metadata)
+        metadata["lambdaInlining"] = payload["analysis"].get("lambdaInlining", {})
     rows = payload["shapes"]
     relaxation = metadata.get("relaxation") or {}
     if not isinstance(relaxation, dict):
@@ -285,19 +307,28 @@ def validate_projection(path, metadata):
     concealed_objects = _concealed_objects(metadata)
     collapsed_count = sum(row["count"] for row in rows)
     totals = {
-        "objects": collapsed_count + concealed_objects,
-        "roots": sum(row[1] for row in payload["rootsHistogram"]),
-        "shallowTotal": sum(row["shallowTotal"] for row in rows),
+        "objects": (collapsed_count + concealed_objects
+                    + _inlining_counter(metadata, "inlinedObjects")),
+        "roots": (sum(row[1] for row in payload["rootsHistogram"])
+                  + _inlining_counter(metadata, "inlinedRoots")),
+        "shallowTotal": (sum(row["shallowTotal"] for row in rows)
+                         + _inlining_counter(metadata, "inlinedShallowTotal")),
     }
     accounted = sum(
         row["internalEdges"] * (row["count"] // row["sccSize"]) for row in rows)
     for source, _target, mult in payload["edges"]:
         row = rows[source]
-        instances = row["count"] if row["edgesPerMember"] else row["count"] // row["sccSize"]
-        accounted += mult * instances
+        if row.get("edgesTotal"):
+            accounted += mult
+        else:
+            instances = (row["count"] if row["edgesPerMember"]
+                         else row["count"] // row["sccSize"])
+            accounted += mult * instances
     concealed_edges = (_relaxation_counter(relaxation, "classOnlyHiddenEdges")
                        + _relaxation_counter(relaxation, "setChildrenHiddenEdges"))
-    totals["projectedEdges"] = accounted + concealed_edges
+    totals["projectedEdges"] = (accounted + concealed_edges
+                                  + _inlining_counter(metadata, "inlinedReferences")
+                                  - _inlining_counter(metadata, "derivedReferences"))
     for key, actual in totals.items():
         if actual != metadata.get(key):
             raise ShapesArtifactError(

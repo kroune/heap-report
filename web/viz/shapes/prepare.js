@@ -5,11 +5,14 @@
 
 import { catOf, shortClass } from "../common.js";
 import { computeShapesLayout } from "./layout.js";
+import { aggregateShapes } from "./granularity.js";
+import { condenseShapes } from "./condense.js";
 
 function baseModel(dumpId, params) {
   return {
     kind: "shapes", dumpId,
-    layoutMode: params.layoutMode || "auto",
+    layoutMode: params.layoutMode || "dag",
+    granularity: params.granularity || "roles",
   };
 }
 
@@ -17,8 +20,10 @@ export function shapesViewModel(p, dumpId, params = {}) {
   if (!p || !Array.isArray(p.shapes) || !p.shapes.length)
     return { ...baseModel(dumpId, params), notAnalyzed: true };
 
-  const nodes = p.shapes.map(s => {
-    const plain = s.kind === "leaf" || s.kind === "node";   // label is a real class name
+  const condensed = condenseShapes(p);
+  const graph = params.granularity === "packages2" ? aggregateShapes(condensed, 2) : condensed;
+  const nodes = graph.shapes.map(s => {
+    const plain = s.kind === "leaf" || s.kind === "node";
     // Members are WL quotient groups: count structurally identical members
     // share one box; internal connections carry per-member multiplicities.
     const members = Array.isArray(s.members) ? s.members.map(m => ({
@@ -28,7 +33,7 @@ export function shapesViewModel(p, dumpId, params = {}) {
     })) : null;
     const memberTotal = members ? members.reduce((a, m) => a + m.count, 0) : 0;
     // SCC labels are the full member list; the full list stays in the detail.
-    let short = plain ? shortClass(s.label) : s.label;
+    let short = s.kind === "group" ? s.label : plain ? shortClass(s.label) : s.label;
     if (!plain) {
       const inner = s.label.replace(/^scc!?\[|\]$/g, "").split(",");
       short = `${s.kind === "scc" ? "scc" : "scc!"}[${shortClass(inner[0])}${inner.length > 1 ? ` +${inner.length - 1}` : ""}]`;
@@ -43,16 +48,18 @@ export function shapesViewModel(p, dumpId, params = {}) {
       st: s.shallowTotal, smin: s.shallowMin, smax: s.shallowMax,
       roots: s.roots,
       sccSize: s.sccSize,
+      sccRoleCount: s.sccRoleCount || 0,
       members,
       memberTotal,
       sccComplete: s.membersComplete === true && !!members && memberTotal === s.sccSize,
       internalEdges: s.internalEdges,
       edgesPerMember: s.edgesPerMember,
+      edgesTotal: s.edgesTotal === true,
       cat: catOf(s.label),
     };
   });
   const metric = params.metric || "shallow";
-  const layout = computeShapesLayout(nodes, p.edges || [], metric, params.layoutMode || "auto");
+  const layout = computeShapesLayout(nodes, graph.edges || [], metric);
   const analysis = p.analysis || null;
 
   return {

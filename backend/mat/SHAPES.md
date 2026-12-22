@@ -141,7 +141,9 @@ Disable with `--raw-references`.
 
 The exact key can be deliberately weakened for listed classes via a
 versioned rules file (`experiments/shapes/relax.tsv`, `--relax <file>`,
-backend default; every rule must state which merge it unblocks):
+backend default; every rule must state which merge it unblocks). The default
+file is limited to JVM/runtime machinery. Gradle, AGP, IDE and application
+policies must live in a separate file passed explicitly with `--relax`:
 
 - **class-only**: only the class matters. The object conses as a LEAF of
   its class; its children stay in scope and keep their counts but are not
@@ -216,20 +218,37 @@ class hierarchy — a rule on `DefaultConfiguration` covers the runtime
 
 `conceal-field:*` drops **every** reference field: the instance stays in the
 graph as an opaque leaf whose identity is its class, and its targets stay
-alive (liveness-only). This is for service/infrastructure objects whose
-fields are dependency-injection wiring, not data. The motivating case is
-Gradle's project service scope: every model object (property, file
-collection, task, configuration) holds an injected service, every service
-holds the registry, and the registry holds the project's factories and the
-project itself — which made 138M objects (53% of run-jfr-38) one SCC. The
-rules in `relax.tsv` name the packages (`org.gradle.internal.service`,
-operations, work, event, execution, cc, …, project-scope factories, AGP
-`DslServices`, JDK proxies) plus the handful of model-object back-pointers
-that close the loop (`AbstractTask.project`, `TaskContainer.project`,
-`TaskCreatingProvider.this$0`, `ProjectDependency.projectState`,
-`DefaultProjectState.*`). Each rule's reason cites the measured inbound
-edge count or the witness cycle it cuts; `hprof-analyze --scc-probe`,
-`--scc-probe-anchor` and `--scc-report` are the tools that produced them.
+alive (liveness-only). The default rules use this only for JDK dynamic proxy
+wiring. The former broad Gradle service-scope policies are not defaults;
+keep such experiments in an explicitly supplied rules file.
+
+## Class and bounded-WL quotients
+
+The standalone `--local-variants DIR --local-mode MODE` path is separate from
+default exact-recursive analysis and emits exactly one selected mode: `class`,
+`wl-exact` or `wl-approximate`. It uses the same `relax.tsv` rules as exact
+recursive analysis: `class-only` removes children from WL keys and feature
+neighborhoods, while `set-children` deduplicates child colors at each refinement;
+object, byte and residual-edge totals still come from the unmodified graph.
+Exact WL performs only the requested child-WL refinement; approximate WL uses
+those colors as an intermediate without aggregating or publishing an exact
+artifact. Every merged row retains exact object, shallow-byte and reference
+totals; self/cycle and
+residual edges stay in the payload. SHP1 edge mode **2** therefore means
+**absolute total**, unlike modes 0 (per collapsed instance) and 1 (per object).
+See `experiments/shapes/README.md` for commands and the WL-kernel definition.
+
+Lambda inlining is enabled by default for all local modes;
+`--no-inline-lambdas` disables it. Lambda objects are removed from the
+presentation graph and referrers are forwarded to captured targets;
+lambda-only cycles stay opaque. Displayed edges are derived reference paths,
+not raw references. `lambdaInlining` metadata records inlined objects, shallow
+bytes, roots, original references touching lambdas, and derived path counts.
+Publication checks use
+`visible paths + inlined raw refs − derived paths = original refs`, and
+`reachableCount` includes inlined objects. No behavioral equivalence is
+assumed. The viewer retains DAG and component-wise Sugiyama layouts; the
+latter runs d3-dag/ELK in a Web Worker and preserves every edge.
 
 ## Equality rules
 

@@ -38,16 +38,19 @@ export function nodeDetailHead(u, vm, ctx) {
     nd.members ? `<div class="gdim gmeta">This oversized SCC has an incomplete member graph ` +
       `(${ctx.fmtN(nd.members.length)} groups covering ${ctx.fmtN(nd.memberTotal)} of ` +
       `${ctx.fmtN(nd.sccSize)} members), so it cannot be rendered safely.</div>` :
+    nd.sccRoleCount ? `<div class="gdim gmeta">Condensed role groups; member-level SCC graphs ` +
+      `are not preserved.</div>` :
     `<div class="gdim gmeta">This artifact has no SCC member graph. Re-analyze to render ` +
       `member groups and internal connections.</div>`;
   return `<h5 title="${ctx.esc(nd.label)}">${ctx.esc(nd.short)} <span class="gdim">#${u}</span></h5>` +
     `<div class="gfull">${ctx.esc(nd.label)}</div>` +
     `<div class="gdim gmeta">${ctx.esc(kb)}</div>` +
     mrow("objects", ctx.esc(ctx.fmtN(nd.count)) +
-      (nd.sccSize > 1 ? ` = ${ctx.esc(ctx.fmtN(Math.round(nd.count / nd.sccSize)))} instances × ${nd.sccSize}` : "")) +
+      (nd.sccSize > 1 && !nd.sccRoleCount ? ` = ${ctx.esc(ctx.fmtN(Math.round(nd.count / nd.sccSize)))} instances × ${nd.sccSize}` : "")) +
     mrow("shallow total", ctx.esc(ctx.fmtB(nd.st))) +
     mrow("shallow min … max", `${ctx.esc(ctx.fmtB(nd.smin))} … ${ctx.esc(ctx.fmtB(nd.smax))}`) +
-    (nd.internalEdges ? mrow("internal edges", `${nd.internalEdges} per instance (inside the cycle)`) : "") +
+    (nd.internalEdges ? mrow("internal edges", nd.edgesTotal
+      ? `${nd.internalEdges} total (inside the cycle)` : `${nd.internalEdges} per instance (inside the cycle)`) : "") +
     sccNote +
     (nd.plain ? `<div class="gopenrow"><button class="gopen">open flow ▸</button></div>` : "");
 }

@@ -317,13 +317,19 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(404, {"analyzed": False})
                 return self._json(200, res)
             if action == "shapes" and method == "GET":
-                res = app.engine.shapes(dump_id)
+                res = app.engine.shapes(dump_id, qs.get("variant", ["exact"])[0])
                 if res is None:
                     return self._json(404, {"analyzed": False})
                 return self._json(200, res)
             if action == "shapes-analyze" and method == "POST":
-                self._body()  # consume the optional empty JSON object
-                job = app.engine.analyze_shapes(dump_id)
+                body = self._body()
+                wl = body.get("wl")
+                mode = body.get("mode")
+                if mode is None and wl is None:
+                    job = app.engine.analyze_shapes(dump_id)
+                else:
+                    job = app.engine.analyze_shapes(
+                        dump_id, mode=mode or "wl-approximate", wl=wl)
                 return self._json(200, _job_json(job))
             if action == "analyze" and method == "POST":
                 body = self._body()

@@ -43,7 +43,8 @@ const EDGE_QUAD_VERT = `#version 300 es
 precision highp float;
 layout(location=0) in vec2 a_param;   // x: t along the curve, y: side (+-1)
 layout(location=1) in vec4 a_ep;      // x0,y0 (source anchor) x1,y1 (target anchor)
-layout(location=2) in float a_w;      // world-space width
+layout(location=2) in vec4 a_cp;      // cubic control points p1,p2
+layout(location=3) in float a_w;      // world-space width
 ${VIEW_UNIFORMS}
 uniform float u_minPx;
 uniform float u_widthBoost;
@@ -55,8 +56,7 @@ flat out float v_transit;
 ${CLIP}
 void main() {
   vec2 p0 = a_ep.xy, p3 = a_ep.zw;
-  float my = (p0.y + p3.y) * 0.5;
-  vec2 p1 = vec2(p0.x, my), p2 = vec2(p3.x, my);
+  vec2 p1 = a_cp.xy, p2 = a_cp.zw;
   float t = a_param.x, mt = 1.0 - t;
   vec2 pos = mt*mt*mt*p0 + 3.0*mt*mt*t*p1 + 3.0*mt*t*t*p2 + t*t*t*p3;
   vec2 tangent = 3.0*mt*mt*(p1-p0) + 6.0*mt*t*(p2-p1) + 3.0*t*t*(p3-p2);
@@ -247,11 +247,14 @@ export function createShapesGl(canvas) {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 20, 0);
+    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 36, 0);
     gl.vertexAttribDivisor(1, 1);
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 16);
+    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 36, 16);
     gl.vertexAttribDivisor(2, 1);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 36, 32);
+    gl.vertexAttribDivisor(3, 1);
     gl.bindVertexArray(null);
     return vao;
   }
@@ -279,7 +282,7 @@ export function createShapesGl(canvas) {
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);   // premultiplied alpha
 
-  let edgeData = null;    // Float32Array, 5 floats per edge — selection/cull slices
+  let edgeData = null;    // p0, p3, p1, p2, width — 9 floats per edge
   let edgeCount = 0, nodeCount = 0;
   let cullCount = -1;     // -1: no cull list -> wide line pass
   let selOutCount = 0, selInCount = 0;
@@ -287,14 +290,18 @@ export function createShapesGl(canvas) {
 
   function upload(N, E, ew, fills) {
     edgeCount = E.length;
-    edgeData = new Float32Array(edgeCount * 5);
+    edgeData = new Float32Array(edgeCount * 9);
     const lines = new Float32Array(edgeCount * 10);
     for (let i = 0; i < edgeCount; i++) {
-      const a = N[E[i].s], t = N[E[i].t], o = i * 5;
-      const x0 = a.x, y0 = a.y + a.hh + 2, x1 = t.x, y1 = t.y - t.hh - 4;
+      const edge = E[i], a = N[edge.s], t = N[edge.t], o = i * 9;
+      const x0 = edge.x0 ?? a.x, y0 = edge.y0 ?? (a.y + a.hh + 2);
+      const x1 = edge.x1 ?? t.x, y1 = edge.y1 ?? (t.y - t.hh - 4);
+      const my = (y0 + y1) / 2;
       edgeData[o] = x0; edgeData[o + 1] = y0;
       edgeData[o + 2] = x1; edgeData[o + 3] = y1;
-      edgeData[o + 4] = ew[i];
+      edgeData[o + 4] = edge.c1x ?? x0; edgeData[o + 5] = edge.c1y ?? my;
+      edgeData[o + 6] = edge.c2x ?? x1; edgeData[o + 7] = edge.c2y ?? my;
+      edgeData[o + 8] = ew[i];
       const l = i * 10;
       lines[l] = x0; lines[l + 1] = y0; lines[l + 2] = x1; lines[l + 3] = y1; lines[l + 4] = ew[i];
       lines[l + 5] = x1; lines[l + 6] = y1; lines[l + 7] = x0; lines[l + 8] = y0; lines[l + 9] = ew[i];
@@ -347,9 +354,9 @@ export function createShapesGl(canvas) {
       gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
       return 0;
     }
-    const data = new Float32Array(ids.length * 5);
+    const data = new Float32Array(ids.length * 9);
     for (let i = 0; i < ids.length; i++)
-      data.set(edgeData.subarray(ids[i] * 5, ids[i] * 5 + 5), i * 5);
+      data.set(edgeData.subarray(ids[i] * 9, ids[i] * 9 + 9), i * 9);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
     return ids.length;

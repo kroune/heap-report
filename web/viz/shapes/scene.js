@@ -126,8 +126,10 @@ export function buildScene(layout, fills) {
   const ex1 = new Float32Array(E.length), ey1 = new Float32Array(E.length);
   for (let i = 0; i < E.length; i++) {
     const e = E[i], a = N[e.s], t = N[e.t];
-    ex0[i] = Math.min(a.x, t.x); ex1[i] = Math.max(a.x, t.x);
-    ey0[i] = Math.min(a.y, t.y); ey1[i] = Math.max(a.y, t.y);
+    ex0[i] = Math.min(a.x, t.x, e.c1x ?? Infinity, e.c2x ?? Infinity);
+    ex1[i] = Math.max(a.x, t.x, e.c1x ?? -Infinity, e.c2x ?? -Infinity);
+    ey0[i] = Math.min(a.y, t.y, e.c1y ?? Infinity, e.c2y ?? Infinity);
+    ey1[i] = Math.max(a.y, t.y, e.c1y ?? -Infinity, e.c2y ?? -Infinity);
   }
   const ew = new Float64Array(E.length);
   for (let i = 0; i < E.length; i++) ew[i] = 0.8 + 3.4 * Math.sqrt(E[i].total / layout.emax);

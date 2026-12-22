@@ -14,6 +14,7 @@ fun ShapeAnalysisResult.writeArtifact(path: Path) = Shp1ArtifactWriter(path).wri
  *
  * SCC2 member rows are WL quotient groups: label, member count, and the
  * group's internal connections (target group index, per-member multiplicity).
+ * Shape edge mode is 0=per collapsed instance, 1=per object, 2=absolute total.
  */
 class Shp1ArtifactWriter(private val path: Path) {
     fun write(result: ShapeAnalysisResult) {
@@ -64,7 +65,13 @@ class Shp1ArtifactWriter(private val path: Path) {
             output.writeLong(entry.rootCount)
             output.writeInt(entry.sccInstanceSize)
             output.writeInt(entry.internalEdgesPerInstance)
-            output.writeByte(if (entry.edgesPerMember) 1 else 0)
+            output.writeByte(
+                when {
+                    entry.edgesTotal -> 2
+                    entry.edgesPerMember -> 1
+                    else -> 0
+                },
+            )
         }
     }
 

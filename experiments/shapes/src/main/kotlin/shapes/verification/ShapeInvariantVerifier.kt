@@ -32,10 +32,10 @@ object ShapeInvariantVerifier {
             val externalMultiplicity = edgesByShape[entry.id].orEmpty()
                 .sumOf { it.multiplicity }
             val collapsedInstanceCount = entry.instanceCount / entry.sccInstanceSize
-            accountedReferenceCount += if (entry.edgesPerMember) {
-                externalMultiplicity * entry.instanceCount
-            } else {
-                externalMultiplicity * collapsedInstanceCount
+            accountedReferenceCount += when {
+                entry.edgesTotal -> externalMultiplicity
+                entry.edgesPerMember -> externalMultiplicity * entry.instanceCount
+                else -> externalMultiplicity * collapsedInstanceCount
             }
             accountedReferenceCount += entry.internalEdgesPerInstance * collapsedInstanceCount
         }

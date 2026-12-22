@@ -18,7 +18,10 @@ local bootstrap (LocalIndexer role).
     real error and nothing is recorded for data that does not exist.
   - Overview queries (trees/classes/compare) only need the tiny data bundle,
     so they are served from any busy state once it is ingested (_data_early);
-    analysis-level queries stay READY-only (_data_dir).
+    analysis-level queries stay READY-only (_data_dir) — except shapes: the
+    exact collapse is built straight from the hprof (no MAT indexes, no data
+    bundle), so it is served and produced as soon as the dump file is present
+    (_data_shapes).
 
 All dump-dir paths come from store.dir_of (state gating lives here); all
 meta.json writes go through store.update_meta (single writer). Every MAT
@@ -109,6 +112,19 @@ class MatQueryEngine:
 
     def _meta(self, dump_id):
         return self._store.read_meta(dump_id)
+
+    def _data_shapes(self, dump_id):
+        """Shapes entry: the exact-collapse artifact is parsed straight from
+        the hprof by the prebuilt jar — neither MAT indexes nor the data
+        bundle are involved, so shapes work the moment the dump file is
+        present (INDEXING included); REMOTE/DOWNLOADING/ASSEMBLING/FAILED
+        have no hprof yet."""
+        info = self._store.get(dump_id)
+        if info.state not in (core.DumpState.INDEXING, core.DumpState.READY):
+            raise core.ApiError("bad_state",
+                                f"dump {dump_id} is {info.state.value} — shapes need "
+                                "the hprof (the download finishes first)", 409)
+        return os.path.join(self._store.dir_of(dump_id), "data")
 
     def _fp(self, dump_id, paths):
         """Cache fingerprint: newest mtime of the underlying files + meta's state."""
@@ -414,6 +430,17 @@ class MatQueryEngine:
         self._store.request_indexes(dump_id)
         return hprof
 
+    def _prepare_shapes(self, dump_id):
+        """Shapes analysis validation: only the hprof must exist — no READY
+        gate and no index acquisition (unlike _prepare_analysis, which kicks
+        request_indexes: the shapes jar parses the dump file directly, so a
+        shapes run must not start an indexes download)."""
+        self._data_shapes(dump_id)
+        hprof = self._hprof(dump_id)
+        if not hprof:
+            raise core.ApiError("bad_state", "hprof not found in the dump dir", 400)
+        return hprof
+
     def _with_indexes(self, job, dump_id, fn):
         """Run fn with the MAT index set guaranteed present: wait for the
         machine's acquisition (remote download / local parse) when missing;
@@ -434,24 +461,49 @@ class MatQueryEngine:
 
     # ---------------------------------------------------------- shapes
 
-    def shapes(self, dump_id):
-        """Exact structural-collapse payload for the complete non-class heap.
-        None = not analyzed yet. Served from the heap-wide SHP1 artifact and
-        fingerprint-cached on its mtime."""
-        data = self._data_dir(dump_id)
-        p = shapesmod.artifact_path(data)
+    def shapes(self, dump_id, variant="exact"):
+        """Structural-collapse payload; experimental exact-total quotients are opt-in."""
+        data = self._data_shapes(dump_id)
+        p = shapesmod.artifact_path(data, variant=variant)
+        variants = shapesmod.variant_index(data)
         if not os.path.exists(p):
-            return None
-        return self._cached((dump_id, "shapes", "heap"),
-                            self._fp(dump_id, [p]),
-                            lambda: shapesmod.parse_shp1(p))
+            if not variants:
+                return None
+            # A selected mode may not have been run yet. Keep its sibling
+            # variants discoverable instead of hiding them behind a 404.
+            return {"shapes": [], "edges": [], "variants": variants, "variant": variant}
+        payload = self._cached((dump_id, "shapes", variant),
+                               self._fp(dump_id, [p]),
+                               lambda: shapesmod.parse_shp1(p))
+        if variants:
+            payload = dict(payload)
+            payload["variants"] = variants
+            payload["variant"] = variant
+        return payload
 
-    def analyze_shapes(self, dump_id):
-        """Queue one exact structural collapse of the complete heap. The
-        prebuilt shapes jar reads the HPROF file directly, so the job needs
-        neither MAT indexes nor the serial MAT queue — only the dump file."""
+    def analyze_shapes(self, dump_id, mode=None, wl=None):
+        """Queue exact-recursive or one selected local structural quotient."""
         shapesmod.shapes_jar()   # fail fast at request time, not inside the job
-        hprof = self._prepare_analysis(dump_id)
+        hprof = self._prepare_shapes(dump_id)
+        if mode is None and wl is not None:
+            mode = "wl-approximate"  # compatibility with the first WL-only client
+
+        if mode is not None:
+            mode = shapesmod.normalize_local_mode(mode)
+            wl_config = shapesmod.normalize_wl_config(wl)
+
+            def local_fn(job):
+                data = os.path.join(self._store.dir_of(dump_id), "data")
+                published = shapesmod.analyze_local(
+                    job, self._jobs, hprof, data, mode, wl_config,
+                    abort=self._store.abort_event(dump_id))
+                job.detail = f"{shapesmod.local_mode_label(mode)} {published['variant']}"
+                self.invalidate(dump_id)
+                self._jobs.log(job, f"done: {job.detail}")
+
+            return self._jobs.submit(
+                core.JobKind.SHAPES, dump_id,
+                shapesmod.local_job_detail(mode, wl_config), local_fn)
 
         def fn(job):
             data = os.path.join(self._store.dir_of(dump_id), "data")

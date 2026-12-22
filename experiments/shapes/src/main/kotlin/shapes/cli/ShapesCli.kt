@@ -40,7 +40,6 @@ internal class ShapesCli : ShapesCommand(
         subcommands(
             HprofAnalyzeCommand(),
             HprofScanCommand(),
-            AnalyzeSyntheticGraphCommand(),
         )
     }
 

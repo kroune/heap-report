@@ -115,12 +115,43 @@ export interface AnatomyPayload {
   [key: string]: unknown;
 }
 
+export interface WlApproxConfig {
+  exactDepth: number;
+  iterations: number;
+  radius: number;
+  threshold: number;
+  maxCandidates: number;
+  degreeWindow: number;
+  maxNeighborhoodNodes: number;
+}
+
+export type LocalShapesMode = 'class' | 'wl-exact' | 'wl-approximate';
+
+export interface ShapesAnalyzeOptions {
+  mode?: LocalShapesMode;
+  wl?: WlApproxConfig;
+}
+
+export interface ShapesVariant {
+  id: string;
+  semantics: 'multiset' | 'wl-subtree-kernel-approximate';
+  down: number;
+  inlineLambdas?: boolean;
+  algorithm?: string;
+  wlBaseline?: boolean;
+  wl?: WlApproxConfig;
+  shapes: number;
+  edges: number;
+}
+
 export interface ShapesPayload {
   shapes: unknown[];
   edges: unknown[];
   rootsHistogram?: unknown[];
   reachableCount?: number;
   analysis?: Record<string, unknown> | null;
+  variants?: ShapesVariant[];
+  variant?: string;
   [key: string]: unknown;
 }
 
@@ -169,6 +200,6 @@ export interface DumpDataRepository {
   anatomy(id: string, className: string, options?: { samples?: number | null }): Promise<Result<AnatomyPayload>>;
   compare(aId: string, bId: string): Promise<Result<ComparePayload>>;
   analyze(id: string, className: string, options?: { samples?: number; anatomy?: boolean }): Promise<Result<Job>>;
-  shapes(id: string): Promise<Result<ShapesPayload>>;
-  shapesAnalyze(id: string): Promise<Result<Job>>;
+  shapes(id: string, variant?: string): Promise<Result<ShapesPayload>>;
+  shapesAnalyze(id: string, options?: ShapesAnalyzeOptions): Promise<Result<Job>>;
 }

@@ -7,12 +7,17 @@ import com.github.ajalt.clikt.parameters.options.flag
 import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.choice
+import com.github.ajalt.clikt.parameters.types.double
+import com.github.ajalt.clikt.parameters.types.int
 import com.github.ajalt.clikt.parameters.types.path
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.multiple
 import shapes.HprofAnalyzeConfig
 import shapes.HprofCacheConfig
 import shapes.HprofCacheStage
+import shapes.LocalApproxConfig
+import shapes.LocalVariantConfig
+import shapes.LocalVariantMode
 import shapes.hprof.ProjectionRules
 import shapes.hprof.Selection
 import shapes.runHprofAnalyze
@@ -99,6 +104,60 @@ internal class HprofAnalyzeCommand : ShapesCommand(
         help = "Disable all persistent cache reads and writes",
     ).flag()
 
+    private val localVariantDirectory by option(
+        "--local-variants",
+        help = "Write one selected class/WL variant here instead of running exact collapse",
+    ).path(canBeFile = false)
+
+    private val localMode by option(
+        "--local-mode",
+        help = "Quotient to write for --local-variants",
+    ).choice(
+        "class" to LocalVariantMode.CLASS,
+        "wl-exact" to LocalVariantMode.WL_EXACT,
+        "wl-approximate" to LocalVariantMode.WL_APPROXIMATE,
+    ).default(LocalVariantMode.WL_APPROXIMATE)
+
+    private val inlineLambdas by option(
+        "--inline-lambdas", "--no-inline-lambdas",
+        help = "Inline JVM and Kotlin lambda objects in --local-variants (default: enabled)",
+    ).flag(default = true)
+
+    private val localApproxExactDepth by option(
+        "--local-approx-exact-depth",
+        help = "Exact child-WL grouping depth before approximate matching (default: 1)",
+    ).int().default(1)
+
+    private val localApproxIterations by option(
+        "--local-approx-iterations",
+        help = "WL label-refinement iterations used by the subtree kernel (default: 2)",
+    ).int().default(2)
+
+    private val localApproxRadius by option(
+        "--local-approx-radius",
+        help = "Rooted subgraph traversal radius for WL feature counts (default: 2)",
+    ).int().default(2)
+
+    private val localApproxThreshold by option(
+        "--local-approx-threshold",
+        help = "Maximum normalized WL-kernel distance in 0..1 (default: 0.2)",
+    ).double().default(0.20)
+
+    private val localApproxCandidates by option(
+        "--local-approx-candidates",
+        help = "Maximum kernel comparisons per exact group (default: 32)",
+    ).int().default(32)
+
+    private val localApproxDegreeWindow by option(
+        "--local-approx-degree-window",
+        help = "Candidate filter: maximum root out-degree difference (default: 4)",
+    ).int().default(4)
+
+    private val localApproxNeighborhood by option(
+        "--local-approx-neighborhood",
+        help = "Maximum unique nodes in each rooted feature subgraph (default: 64)",
+    ).int().default(64)
+
     private val refreshCache by option(
         "--refresh-cache",
         help = "Recompute a cache stage and its descendants; repeatable (graph|scc|analysis|all)",
@@ -108,15 +167,6 @@ internal class HprofAnalyzeCommand : ShapesCommand(
         "analysis" to CacheRefreshOption.ANALYSIS,
         "all" to CacheRefreshOption.ALL,
     ).multiple()
-
-    // Investigation modes, parked; cached components are available for future
-    // diagnostic drivers (see SccClassMatrixReport.kt):
-    //
-    // private val sccReport by option("--scc-report", help = "Write a class-matrix report for the largest SCCs and exit").path()
-    // private val printFields by option("--print-fields", help = "Print reference-field layouts for these comma-separated classes and exit")
-    // private val sccProbes by option("--scc-probe", help = "Recompute SCCs with class->class edges dropped (srcRegex->dstRegex, comma list); repeatable").multiple()
-    // private val sccProbeSplit by option("--scc-probe-split", help = "Extra drop rules that shatter the giant probe component; reports the crossing edges")
-    // private val sccProbeAnchor by option("--scc-probe-anchor", help = "Class regex of anchor instances; attributes the giant probe component per anchor")
 
     override fun run() {
         val rules = loadRelaxationRules(relaxationRules)
@@ -128,7 +178,9 @@ internal class HprofAnalyzeCommand : ShapesCommand(
             ),
             selection = when (val choice = rootChoice) {
                 is HprofRootChoice.RootClass -> Selection.ClassClosure(choice.className)
-                HprofRootChoice.WholeHeap -> Selection.WholeHeap(foldLeaves = !noFold)
+                HprofRootChoice.WholeHeap -> Selection.WholeHeap(
+                    foldLeaves = !noFold && localVariantDirectory == null,
+                )
             },
             shapeRules = rules.shapeRules,
             artifact = outputArtifact,
@@ -141,6 +193,22 @@ internal class HprofAnalyzeCommand : ShapesCommand(
                 directory = if (noCache) null else cacheDirectory,
                 refresh = refreshCache.flatMapTo(mutableSetOf()) { it.stages },
             ),
+            localVariants = localVariantDirectory?.let {
+                LocalVariantConfig(
+                    outputDirectory = it,
+                    mode = localMode,
+                    inlineLambdas = inlineLambdas,
+                    approximate = LocalApproxConfig(
+                        exactDepth = localApproxExactDepth,
+                        iterations = localApproxIterations,
+                        radius = localApproxRadius,
+                        threshold = localApproxThreshold,
+                        maxCandidates = localApproxCandidates,
+                        degreeWindow = localApproxDegreeWindow,
+                        maxNeighborhoodNodes = localApproxNeighborhood,
+                    ),
+                )
+            },
         )
         drive { runHprofAnalyze(config) }
     }

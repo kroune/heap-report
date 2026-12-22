@@ -5,12 +5,13 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import shapes.analysis.aggregate
 import shapes.analysis.collapse
 import shapes.analysis.findComponents
-import shapes.analysis.relax
 import shapes.analysis.internal.CanonicalShapes
 import shapes.analysis.internal.ObjectRelaxations
 import shapes.analysis.internal.StronglyConnectedComponents
 import shapes.analysis.internal.readCachedComponents
 import shapes.analysis.internal.writeCachedComponents
+import shapes.analysis.local.runLocalVariants
+import shapes.analysis.relax
 import shapes.artifact.writeArtifact
 import shapes.cache.CacheKeys
 import shapes.cache.CachedAnalysis
@@ -23,13 +24,11 @@ import shapes.hprof.indexHprof
 import shapes.hprof.readCachedGraph
 import shapes.hprof.select
 import shapes.hprof.writeCachedGraph
-import shapes.relaxation.ShapeRelaxationRules
 import shapes.relaxation.ShapeRelaxationStats
 import shapes.report.printSummary
 import shapes.report.writeEdgeHistogram
 import shapes.report.writeExtractionStats
 import shapes.report.writeJsonReport
-import shapes.synthetic.SyntheticObjectGraphs
 import shapes.verification.ShapeEdgeAccountingVerifier
 import shapes.verification.ShapeInvariantVerifier
 
@@ -67,6 +66,11 @@ fun runHprofAnalyze(config: HprofAnalyzeConfig, log: KLogger = logger) {
         config.edgeHistogram?.let { path ->
             writeEdgeHistogram(path, graph)
             log.info { "edge histogram written: $path" }
+        }
+
+        config.localVariants?.let { variants ->
+            graph.runLocalVariants(variants, log, config.shapeRules)
+            return
         }
 
         val analysisKey = graphKey?.let { CacheKeys.analysis(it, config.shapeRules) }
@@ -141,23 +145,6 @@ private fun extractSelectedGraph(config: HprofAnalyzeConfig, log: KLogger): Sele
         dump.extractReferences(config.projection, log)
     }
     return SelectedHeapGraph(references.select(config.selection, log), references.counters)
-}
-
-fun runDemo(config: DemoConfig, log: KLogger = logger) {
-    val (objects, roots) = SyntheticObjectGraphs.modules(config.moduleCount)
-    log.info { "synthetic heap: ${objects.size} objects, ${roots.size} module roots" }
-    val graph = objects.select(roots)
-
-    val components = graph.findComponents(log)
-    val relaxations = graph.relax(components, ShapeRelaxationRules(), log)
-    val shapes = graph.collapse(components, relaxations, log)
-    val result = graph.aggregate(components, shapes, log)
-
-    result.printSummary()
-    if (config.verifyInvariants) {
-        val violations = ShapeInvariantVerifier.verify(graph, result)
-        failOnViolations("verify", "all invariants hold", violations, log)
-    }
 }
 
 private fun logRelaxationStats(stats: ShapeRelaxationStats, log: KLogger) {

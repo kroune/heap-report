@@ -309,9 +309,14 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
       if (scene.ex1[i] < vx0 || scene.ex0[i] > vx1 ||
           scene.ey1[i] < vy0 || scene.ey0[i] > vy1) return;
       drawn++;
-      const a = N[E[i].s], t = N[E[i].t];
-      g.moveTo(a.x, a.y + a.hh + 2);
-      g.lineTo(t.x, t.y - t.hh - 4);
+      const edge = E[i], a = N[edge.s], t = N[edge.t];
+      if (edge.c1x !== undefined) {
+        g.moveTo(edge.x0, edge.y0);
+        g.bezierCurveTo(edge.c1x, edge.c1y, edge.c2x, edge.c2y, edge.x1, edge.y1);
+      } else {
+        g.moveTo(a.x, a.y + a.hh + 2);
+        g.lineTo(t.x, t.y - t.hh - 4);
+      }
     };
     for (let p = 0; p < scene.roamers.length; p++) eadd(scene.roamers[p]);
     if (range) {
@@ -353,8 +358,13 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
         g.strokeStyle = out ? C_EDGE_OUT : C_EDGE_IN;
         g.lineWidth = Math.max(1.25 / zm.k, scene.ew[ei] * 1.5);
         g.beginPath();
-        g.moveTo(a.x, a.y + a.hh + 2);
-        g.lineTo(t.x, t.y - t.hh - 4);
+        if (e.c1x !== undefined) {
+          g.moveTo(e.x0, e.y0);
+          g.bezierCurveTo(e.c1x, e.c1y, e.c2x, e.c2y, e.x1, e.y1);
+        } else {
+          g.moveTo(a.x, a.y + a.hh + 2);
+          g.lineTo(t.x, t.y - t.hh - 4);
+        }
         g.stroke();
       }
     }
@@ -461,12 +471,12 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
       for (const [ei, out] of selList) {
         if (scene.ew[ei] * zm.k < 3) continue;
         const e = E[ei], t = N[e.t];
-        const y2 = t.y - t.hh - 4;
+        const x2 = e.x1 ?? t.x, y2 = e.y1 ?? (t.y - t.hh - 4);
         const s = 2.2 * scene.ew[ei], dir = y2 >= N[e.s].y ? 1 : -1;
         g.beginPath();
-        g.moveTo(t.x - s * 0.45, y2 - dir * s);
-        g.lineTo(t.x, y2);
-        g.lineTo(t.x + s * 0.45, y2 - dir * s);
+        g.moveTo(x2 - s * 0.45, y2 - dir * s);
+        g.lineTo(x2, y2);
+        g.lineTo(x2 + s * 0.45, y2 - dir * s);
         g.closePath();
         g.fillStyle = out ? C_EDGE_OUT : C_EDGE_IN;
         g.fill();

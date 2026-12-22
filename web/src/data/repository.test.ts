@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { makeInlineRepository } from './repository';
+import { httpDataRepository, makeInlineRepository } from './repository';
 import type { SnapshotPayload } from './types';
 
 const payload: SnapshotPayload = {
@@ -14,6 +14,25 @@ const payload: SnapshotPayload = {
   anats: { 'example.Alpha': { samples: 8 } },
   shapes: null,
 };
+
+describe('HTTP shapes analysis', () => {
+  it('posts WL parameters to the existing shapes job endpoint', async () => {
+    const job = { id: 17, kind: 'shapes', dump: 'run-jfr-50', detail: 'WL queued', state: 'queued' };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true, status: 200, json: async () => job,
+    } as Response);
+    const wl = {
+      exactDepth: 1, iterations: 2, radius: 2, threshold: 0.35,
+      maxCandidates: 64, degreeWindow: 4, maxNeighborhoodNodes: 128,
+    };
+    const result = await httpDataRepository.shapesAnalyze('run-jfr-50', { mode: 'wl-approximate', wl });
+    expect(result).toMatchObject({ ok: true, data: job });
+    expect(fetchSpy).toHaveBeenCalledWith('/api/dumps/run-jfr-50/shapes-analyze', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ mode: 'wl-approximate', wl }),
+    }));
+    fetchSpy.mockRestore();
+  });
+});
 
 describe('inline repository', () => {
   it('maps, filters and pages class rows without a server', async () => {

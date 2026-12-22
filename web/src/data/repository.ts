@@ -1,7 +1,7 @@
 import { api, apiDelete, apiPost } from './http';
 import type {
   AnatomyPayload, ClassPage, ClassQuery, ComparePayload, CompositionPayload,
-  DumpDataRepository, DumpInfo, Job, Result, ShapesPayload, SnapshotPayload, TreesPayload,
+  DumpDataRepository, DumpInfo, Job, Result, ShapesAnalyzeOptions, ShapesPayload, SnapshotPayload, TreesPayload,
 } from './types';
 import { categoryOf } from './format';
 
@@ -28,8 +28,10 @@ export const httpDataRepository: DumpDataRepository = {
   analyze: (id, className, { samples = 8, anatomy = true } = {}) => apiPost<Job>(`${dumpPath(id)}/analyze`, {
     class: className, samples, anatomy,
   }),
-  shapes: (id) => api<ShapesPayload>(`${dumpPath(id)}/shapes`),
-  shapesAnalyze: (id) => apiPost<Job>(`${dumpPath(id)}/shapes-analyze`),
+  shapes: (id, variant = 'exact') => api<ShapesPayload>(
+    `${dumpPath(id)}/shapes${variant === 'exact' ? '' : `?variant=${encodeURIComponent(variant)}`}`),
+  shapesAnalyze: (id, { mode, wl }: ShapesAnalyzeOptions = {}) => apiPost<Job>(
+    `${dumpPath(id)}/shapes-analyze`, { ...(mode ? { mode } : {}), ...(wl ? { wl } : {}) }),
 };
 
 const snapshotError = <T>(): Result<T> => ({ ok: false, code: 'snapshot', error: 'static snapshot' });

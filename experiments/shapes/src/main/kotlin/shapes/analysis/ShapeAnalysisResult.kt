@@ -39,6 +39,8 @@ class ShapeEntry(
     val edgesPerMember: Boolean,
     val members: List<SccMemberEntry>?,
     val membersComplete: Boolean,
+    /** Summary rows: absolute raw totals, or derived path totals when lambdaInlining is present. */
+    val edgesTotal: Boolean = false,
 )
 
 data class ShapeEdge(

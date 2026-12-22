@@ -325,14 +325,16 @@ class QueryEngine(Protocol):
         in meta.json as if it succeeded."""
         ...
 
-    def shapes(self, dump_id: DumpId) -> Optional[dict]:
+    def shapes(self, dump_id: DumpId, variant: str = "exact") -> Optional[dict]:
         """Exact structural-collapse payload (SHAPES.md) for the whole heap.
         None = not analyzed yet (HTTP: 404 {"analyzed": false})."""
         ...
 
-    def analyze_shapes(self, dump_id: DumpId) -> Job:
-        """Queue heap-wide direct MAT extraction + shapes analysis via the
-        prebuilt shapes jar. Same readiness rules as analyze()."""
+    def analyze_shapes(self, dump_id: DumpId, mode: Optional[str] = None,
+                       wl: Optional[dict] = None) -> Job:
+        """Queue exact-recursive or one selected local shapes quotient.
+        ``mode`` is class, wl-exact or wl-approximate; ``wl`` contains UI
+        parameters for the WL modes. Same readiness rules as analyze()."""
         ...
 
 

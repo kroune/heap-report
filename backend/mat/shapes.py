@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
 import struct
 import tempfile
 
@@ -36,6 +38,16 @@ SHAPES_XMX_ANALYZE = os.environ.get("SHAPES_XMX_ANALYZE", "2g")
 SHAPES_RELAX_FILE = os.environ.get("SHAPES_RELAX_FILE", _DEFAULT_RELAX_FILE)
 PIPELINE_VERSION = 11
 _METADATA_MAGIC = b"SMD1"
+WL_ALGORITHM = "wl-subtree-kernel-approx-exact-totals-v1"
+WL_DEFAULTS = {
+    "exactDepth": 1,
+    "iterations": 2,
+    "radius": 2,
+    "threshold": 0.20,
+    "maxCandidates": 32,
+    "degreeWindow": 4,
+    "maxNeighborhoodNodes": 64,
+}
 
 
 def shapes_jar():
@@ -50,13 +62,101 @@ def shapes_jar():
     return path
 
 
-def artifact_path(data_dir, cls=None):
-    """Stable artifact path; the server uses one heap-wide artifact per dump."""
+def artifact_path(data_dir, cls=None, variant="exact"):
+    """Stable artifact path; experimental quotients live beside the exact artifact."""
     if cls is None:
+        if variant != "exact":
+            if not re.fullmatch(r"[a-z0-9-]{1,80}", variant):
+                raise core.ApiError("bad_request", f"invalid shapes variant: {variant!r}", 400)
+            return os.path.join(data_dir, "shapes", "variants", f"{variant}.shp1")
         return os.path.join(data_dir, "shapes", "heap.shp1")
     base = re.sub(r"[^A-Za-z0-9_$.-]", "_", cls)[-80:] or "cls"
     suffix = hashlib.sha1(cls.encode()).hexdigest()[:8]
     return os.path.join(data_dir, "shapes", f"{base}-{suffix}.shp1")
+
+
+def variant_index(data_dir):
+    """Small generated index, not the graph payloads themselves."""
+    path = os.path.join(data_dir, "shapes", "variants", "index.json")
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as index_file:
+        payload = json.load(index_file)
+    variants = payload.get("variants", [])
+    if not isinstance(variants, list) or any(not isinstance(v, dict) for v in variants):
+        raise RuntimeError("shapes variant index must contain a variants list of objects")
+    variants = [dict(v) for v in variants]
+    if payload.get("algorithm") == WL_ALGORITHM:
+        parameters = payload.get("parameters", {})
+        for variant in variants:
+            if variant.get("semantics") == "wl-subtree-kernel-approximate":
+                variant.setdefault("algorithm", WL_ALGORITHM)
+                variant.setdefault("wl", parameters)
+            elif variant.get("id", "").startswith("exact-d"):
+                variant.setdefault("wlBaseline", True)
+            if payload.get("inlineLambdas"):
+                variant.setdefault("inlineLambdas", True)
+    return [variant for variant in variants
+            if variant.get("id") == "class" or variant.get("wlBaseline")
+            or variant.get("semantics") == "wl-subtree-kernel-approximate"]
+
+
+def normalize_local_mode(value):
+    if value not in ("class", "wl-exact", "wl-approximate"):
+        raise core.ApiError("bad_request", f"unknown local shapes mode: {value!r}", 400)
+    return value
+
+
+def local_mode_label(mode):
+    return {"class": "Class", "wl-exact": "WL exact",
+            "wl-approximate": "WL approximate"}[mode]
+
+
+def normalize_wl_config(value):
+    """Validate the browser-facing WL configuration and fill omitted defaults."""
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise core.ApiError("bad_request", "wl must be a JSON object", 400)
+    unknown = sorted(set(value) - set(WL_DEFAULTS))
+    if unknown:
+        raise core.ApiError("bad_request", f"unknown WL parameters: {', '.join(unknown)}", 400)
+    config = {}
+    integer_bounds = {
+        "exactDepth": (0, 8), "iterations": (0, 8), "radius": (0, 8),
+        "maxCandidates": (1, 4096), "degreeWindow": (0, 1_000_000),
+        "maxNeighborhoodNodes": (1, 4096),
+    }
+    for name, default in WL_DEFAULTS.items():
+        raw = value.get(name, default)
+        if name == "threshold":
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise core.ApiError("bad_request", "WL threshold must be a number", 400)
+            number = float(raw)
+            if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+                raise core.ApiError("bad_request", "WL threshold must be finite and in 0..1", 400)
+            config[name] = number
+            continue
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise core.ApiError("bad_request", f"WL {name} must be an integer", 400)
+        lower, upper = integer_bounds[name]
+        if not lower <= raw <= upper:
+            raise core.ApiError(
+                "bad_request", f"WL {name} must be in {lower}..{upper}", 400)
+        config[name] = raw
+    return config
+
+
+def local_job_detail(mode, config):
+    """Active-job identity; the generated variant id replaces it on completion."""
+    if mode == "class":
+        return "Class queued"
+    if mode == "wl-exact":
+        return f"WL exact queued e{config['exactDepth']}"
+    return ("WL approximate queued "
+            f"e{config['exactDepth']} i{config['iterations']} r{config['radius']} "
+            f"t{config['threshold']:g} c{config['maxCandidates']} "
+            f"g{config['degreeWindow']} n{config['maxNeighborhoodNodes']}")
 
 
 def _run_java(job, jobs, abort, args, what, xmx=None):
@@ -163,3 +263,99 @@ def analyze(job, jobs, hprof, cls, dst, abort=None, extraction_mode="reachable")
             os.fsync(artifact.fileno())
         os.replace(tmp, dst)
         jobs.log(job, f"  shapes artifact: {dst} ({os.path.getsize(dst)} bytes)")
+
+
+def analyze_local(job, jobs, hprof, data_dir, mode, config, abort=None):
+    """Run, validate and atomically merge exactly one selected local variant."""
+    mode = normalize_local_mode(mode)
+    config = normalize_wl_config(config)
+    shapes_dir = os.path.join(data_dir, "shapes")
+    os.makedirs(shapes_dir, exist_ok=True)
+    relax_file = _relax_file()
+    with tempfile.TemporaryDirectory(prefix=".shapes-local-", dir=shapes_dir) as work:
+        variants_tmp = os.path.join(work, "shapes", "variants")
+        stats_path = os.path.join(work, "extract.json")
+        args = [
+            "hprof-analyze", "--hprof", hprof, "--whole-heap",
+            "--stats", stats_path,
+            "--local-variants", variants_tmp, "--local-mode", mode,
+        ]
+        if relax_file:
+            args += ["--relax", relax_file]
+            jobs.log(job, f"  relax rules: {relax_file}")
+        if mode != "class":
+            args += [
+                "--local-approx-exact-depth", str(config["exactDepth"]),
+                "--local-approx-iterations", str(config["iterations"]),
+                "--local-approx-radius", str(config["radius"]),
+                "--local-approx-threshold", str(config["threshold"]),
+                "--local-approx-candidates", str(config["maxCandidates"]),
+                "--local-approx-degree-window", str(config["degreeWindow"]),
+                "--local-approx-neighborhood", str(config["maxNeighborhoodNodes"]),
+            ]
+        jobs.log(job, f"  {local_job_detail(mode, config).replace('queued', 'running')}")
+        jobs.log(job, f"  direct HPROF extract + {local_mode_label(mode)} quotient")
+        _run_java(job, jobs, abort, args, mode, xmx=SHAPES_XMX_ANALYZE)
+
+        with open(stats_path, encoding="utf-8") as stats_file:
+            stats = json.load(stats_file)
+        metadata = _publication_metadata(stats, None, "heap")
+        generated = variant_index(work)
+        if len(generated) != 1:
+            raise RuntimeError(f"{mode} analysis must emit exactly one variant")
+        variant = generated[0]
+        valid_kind = (
+            mode == "class" and variant.get("id") == "class"
+            or mode == "wl-exact" and variant.get("wlBaseline")
+            or mode == "wl-approximate"
+            and variant.get("semantics") == "wl-subtree-kernel-approximate"
+        )
+        if not valid_kind:
+            raise RuntimeError(f"{mode} analysis emitted an incompatible variant")
+        source = artifact_path(work, variant=variant["id"])
+        _validate_projection(source, metadata)
+
+        variants_dir = os.path.join(shapes_dir, "variants")
+        os.makedirs(variants_dir, exist_ok=True)
+        existing = variant_index(data_dir)
+        target = artifact_path(data_dir, variant=variant["id"])
+        _replace_file(source, target, variants_dir)
+        jobs.log(job, f"  published {variant['id']}: "
+                      f"{variant['shapes']} groups, {variant['edges']} exact-total edges")
+        merged = [item for item in existing if item.get("id") != variant["id"]] + [variant]
+        _write_json_atomic(os.path.join(variants_dir, "index.json"), {
+            "algorithm": "mixed-shapes-variants-v1",
+            "objects": stats["objects"],
+            "references": stats["edges"],
+            "variants": merged,
+        }, variants_dir)
+        return {"variant": variant["id"]}
+
+
+def _replace_file(source, target, directory):
+    temporary = tempfile.NamedTemporaryFile(
+        prefix=".publish-", suffix=".shp1", dir=directory, delete=False)
+    try:
+        with open(source, "rb") as source_file, temporary as target_file:
+            shutil.copyfileobj(source_file, target_file)
+            target_file.flush()
+            os.fsync(target_file.fileno())
+        os.replace(temporary.name, target)
+    finally:
+        if os.path.exists(temporary.name):
+            os.remove(temporary.name)
+
+
+def _write_json_atomic(path, payload, directory):
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", prefix=".index-", suffix=".json",
+        dir=directory, delete=False)
+    try:
+        with temporary as index_file:
+            json.dump(payload, index_file, separators=(",", ":"))
+            index_file.flush()
+            os.fsync(index_file.fileno())
+        os.replace(temporary.name, path)
+    finally:
+        if os.path.exists(temporary.name):
+            os.remove(temporary.name)

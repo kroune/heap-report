@@ -7,8 +7,9 @@ import unittest
 
 from unittest import mock
 
-from backend.mat.shapes import (PIPELINE_VERSION, artifact_path, parse_shp1,
-                                analyze, _validate_projection)
+from backend.mat.shapes import (PIPELINE_VERSION, WL_ALGORITHM, WL_DEFAULTS,
+                                artifact_path, parse_shp1, analyze, analyze_local,
+                                normalize_wl_config, variant_index, _validate_projection)
 
 
 def build_shp1(labels, shapes, edges, roots, scc_details=None):
@@ -24,8 +25,8 @@ def build_shp1(labels, shapes, edges, roots, scc_details=None):
                                s["labelIdx"]))
         out.append(struct.pack(">qqqqq", s["count"], s["shallowTotal"],
                                s["shallowMin"], s["shallowMax"], s["roots"]))
-        out.append(struct.pack(">iib", s["sccSize"], s["internalEdges"],
-                               1 if s["edgesPerMember"] else 0))
+        edge_mode = 2 if s.get("edgesTotal") else (1 if s["edgesPerMember"] else 0)
+        out.append(struct.pack(">iib", s["sccSize"], s["internalEdges"], edge_mode))
     out.append(struct.pack(">i", len(edges)))
     for e in edges:
         out.append(struct.pack(">iiq", *e))
@@ -84,6 +85,50 @@ class TestShp1(unittest.TestCase):
         self.assertEqual(p["rootsHistogram"], [[0, 30]])
         # aggregate() counts OBJECTS per shape for every kind: 30 + 9
         self.assertEqual(p["reachableCount"], 39)
+
+    def test_absolute_total_edges_roundtrip_and_validate(self):
+        row = {"hi": 0, "lo": 1, "kind": 1, "labelIdx": 0, "count": 2,
+               "shallowTotal": 32, "shallowMin": 16, "shallowMax": 16,
+               "roots": 0, "sccSize": 1, "internalEdges": 0,
+               "edgesPerMember": False, "edgesTotal": True}
+        fixture = build_shp1(["A"], [row], [(0, 0, 5)], [])
+        metadata = {"objects": 2, "roots": 0, "shallowTotal": 32,
+                    "projectedEdges": 5, "extractionMode": {"type": "heap"}}
+        with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
+            f.write(fixture)
+            path = f.name
+        try:
+            payload = parse_shp1(path)
+            self.assertTrue(payload["shapes"][0]["edgesTotal"])
+            self.assertFalse(payload["shapes"][0]["edgesPerMember"])
+            _validate_projection(path, metadata)
+        finally:
+            os.remove(path)
+
+    def test_lambda_inlining_accounting(self):
+        row = {"hi": 0, "lo": 1, "kind": 1, "labelIdx": 0, "count": 2,
+               "shallowTotal": 32, "shallowMin": 16, "shallowMax": 16,
+               "roots": 0, "sccSize": 1, "internalEdges": 0,
+               "edgesPerMember": False, "edgesTotal": True}
+        metadata = {
+            "objects": 3, "roots": 1, "shallowTotal": 48, "projectedEdges": 6,
+            "extractionMode": {"type": "heap"},
+            "lambdaInlining": {"inlinedObjects": 1, "inlinedShallowTotal": 16,
+                               "inlinedRoots": 1, "inlinedReferences": 3,
+                               "derivedReferences": 2},
+        }
+        import json
+        encoded = json.dumps(metadata).encode()
+        fixture = (build_shp1(["A"], [row], [(0, 0, 5)], []) + b"SMD1"
+                   + struct.pack(">i", len(encoded)) + encoded)
+        with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
+            f.write(fixture)
+            path = f.name
+        try:
+            self.assertEqual(3, parse_shp1(path)["reachableCount"])
+            _validate_projection(path, metadata)
+        finally:
+            os.remove(path)
 
     def test_parse_scc_member_graph(self):
         row = {"hi": 0, "lo": 1, "kind": 2, "labelIdx": 0, "count": 4,
@@ -355,14 +400,136 @@ class TestShp1(unittest.TestCase):
         from backend.mat.engine import MatQueryEngine
         from backend import core
         engine = object.__new__(MatQueryEngine)
-        engine._prepare_analysis = mock.Mock(return_value="heap.hprof")
+        engine._prepare_shapes = mock.Mock(return_value="heap.hprof")
         engine._jobs = mock.Mock()
         engine._jobs.submit.side_effect = lambda *args: args
         with mock.patch("backend.mat.shapes.shapes_jar", return_value="shapes.jar"):
             submitted = engine.analyze_shapes("dump")
         self.assertEqual(core.JobKind.SHAPES, submitted[0])
         self.assertEqual("whole heap", submitted[2])
-        engine._prepare_analysis.assert_called_with("dump")
+        engine._prepare_shapes.assert_called_with("dump")
+
+    def test_wl_analysis_job_publishes_result_variant_in_detail(self):
+        from backend.mat.engine import MatQueryEngine
+        from backend import core
+        engine = object.__new__(MatQueryEngine)
+        engine._prepare_shapes = mock.Mock(return_value="heap.hprof")
+        engine._jobs = mock.Mock()
+        engine._jobs.submit.side_effect = lambda *args: args
+        engine._store = mock.Mock()
+        engine._store.dir_of.return_value = "/dump"
+        engine.invalidate = mock.Mock()
+        with mock.patch("backend.mat.shapes.shapes_jar", return_value="shapes.jar"):
+            submitted = engine.analyze_shapes("dump", wl={"threshold": 0.35})
+        self.assertEqual(core.JobKind.SHAPES, submitted[0])
+        self.assertIn("WL approximate queued", submitted[2])
+        job = core.Job(1, core.JobKind.SHAPES, "dump", submitted[2])
+        with mock.patch("backend.mat.shapes.analyze_local",
+                        return_value={"variant": "approx-wl-test"}) as run:
+            submitted[3](job)
+        self.assertEqual("WL approximate approx-wl-test", job.detail)
+        self.assertEqual("wl-approximate", run.call_args.args[4])
+        self.assertEqual({"threshold": 0.35, **{k: v for k, v in WL_DEFAULTS.items()
+                                               if k != "threshold"}}, run.call_args.args[5])
+        engine.invalidate.assert_called_once_with("dump")
+
+    def test_wl_config_validation(self):
+        from backend.core import ApiError
+        self.assertEqual(WL_DEFAULTS, normalize_wl_config({}))
+        self.assertEqual(0.35, normalize_wl_config({"threshold": 0.35})["threshold"])
+        for invalid in ({"unknown": 1}, {"threshold": True}, {"threshold": 2},
+                        {"maxCandidates": 0}, {"radius": 1.5}):
+            with self.assertRaises(ApiError):
+                normalize_wl_config(invalid)
+
+    def test_publish_selected_wl_approximate_and_preserve_existing_variants(self):
+        import json
+        row = {"hi": 0, "lo": 1, "kind": 1, "labelIdx": 0, "count": 2,
+               "shallowTotal": 32, "shallowMin": 16, "shallowMax": 16,
+               "roots": 0, "sccSize": 1, "internalEdges": 0,
+               "edgesPerMember": False, "edgesTotal": True}
+        stats = dict(scope="whole-heap", objects=2, roots=0, shallowTotal=32, edges=0)
+        approximate_id = "approx-e1-wl2-r2-t0p2-n64-c32-g4"
+        calls = []
+
+        def run(job, jobs, abort, args, what, xmx=None):
+            calls.append(args)
+            output = args[args.index("--local-variants") + 1]
+            os.makedirs(output)
+            with open(args[args.index("--stats") + 1], "w") as stats_file:
+                json.dump(stats, stats_file)
+            generated = [
+                {"id": approximate_id, "semantics": "wl-subtree-kernel-approximate",
+                 "down": 1, "up": 0, "shapes": 1, "edges": 0},
+            ]
+            for variant in generated:
+                with open(os.path.join(output, variant["id"] + ".shp1"), "wb") as artifact:
+                    artifact.write(build_shp1(["C"], [row], [], [], []))
+            with open(os.path.join(output, "index.json"), "w") as index_file:
+                json.dump({"algorithm": WL_ALGORITHM, "parameters": WL_DEFAULTS,
+                           "variants": generated}, index_file)
+
+        with tempfile.TemporaryDirectory() as data:
+            variants = os.path.join(data, "shapes", "variants")
+            os.makedirs(variants)
+            with open(os.path.join(variants, "index.json"), "w") as index_file:
+                json.dump({"variants": [{"id": "class", "semantics": "multiset"}]}, index_file)
+            with mock.patch("backend.mat.shapes._run_java", side_effect=run):
+                published = analyze_local(
+                    None, mock.Mock(), "heap.hprof", data, "wl-approximate", {})
+            self.assertEqual(approximate_id, published["variant"])
+            indexed = variant_index(data)
+            self.assertEqual({"class", approximate_id},
+                             {variant["id"] for variant in indexed})
+            approximate = next(v for v in indexed if v["id"] == approximate_id)
+            self.assertEqual(WL_DEFAULTS, approximate["wl"])
+            self.assertEqual(WL_ALGORITHM, approximate["algorithm"])
+            self.assertTrue(os.path.isfile(artifact_path(data, variant=approximate_id)))
+            args = calls[0]
+            self.assertEqual("wl-approximate", args[args.index("--local-mode") + 1])
+            self.assertNotIn("--local-approx", args)
+            self.assertIn("--relax", args)
+            self.assertTrue(os.path.isfile(args[args.index("--relax") + 1]))
+            self.assertEqual("64", args[args.index("--local-approx-neighborhood") + 1])
+
+    def test_class_and_wl_exact_publish_only_the_selected_variant(self):
+        import json
+        row = {"hi": 0, "lo": 1, "kind": 1, "labelIdx": 0, "count": 2,
+               "shallowTotal": 32, "shallowMin": 16, "shallowMax": 16,
+               "roots": 0, "sccSize": 1, "internalEdges": 0,
+               "edgesPerMember": False, "edgesTotal": True}
+        stats = dict(scope="whole-heap", objects=2, roots=0, shallowTotal=32, edges=0)
+        for mode, variant_id in (("class", "class"), ("wl-exact", "exact-d1")):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as data:
+                calls = []
+
+                def run(job, jobs, abort, args, what, xmx=None):
+                    calls.append(args)
+                    output = args[args.index("--local-variants") + 1]
+                    os.makedirs(output)
+                    with open(args[args.index("--stats") + 1], "w") as stats_file:
+                        json.dump(stats, stats_file)
+                    variant = {"id": variant_id, "semantics": "multiset",
+                               "down": 0 if mode == "class" else 1,
+                               "up": 0, "shapes": 1, "edges": 0}
+                    if mode == "wl-exact":
+                        variant["wlBaseline"] = True
+                    with open(os.path.join(output, variant_id + ".shp1"), "wb") as artifact:
+                        artifact.write(build_shp1(["C"], [row], [], [], []))
+                    index = {"variants": [variant]}
+                    if mode == "wl-exact":
+                        index.update(algorithm=WL_ALGORITHM, parameters=WL_DEFAULTS)
+                    with open(os.path.join(output, "index.json"), "w") as index_file:
+                        json.dump(index, index_file)
+
+                with mock.patch("backend.mat.shapes._run_java", side_effect=run):
+                    published = analyze_local(
+                        None, mock.Mock(), "heap.hprof", data, mode, {})
+                self.assertEqual({"variant": variant_id}, published)
+                self.assertEqual([variant_id], [v["id"] for v in variant_index(data)])
+                args = calls[0]
+                self.assertEqual(mode, args[args.index("--local-mode") + 1])
+                self.assertEqual(1, len(calls))
 
     def test_rejects_non_shp1(self):
         with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
@@ -373,6 +540,35 @@ class TestShp1(unittest.TestCase):
                 parse_shp1(path)
         finally:
             os.remove(path)
+
+    def test_variant_index_and_paths(self):
+        with tempfile.TemporaryDirectory() as data:
+            variants = os.path.join(data, "shapes", "variants")
+            os.makedirs(variants)
+            expected = [{"id": "class", "shapes": 10, "edges": 20}]
+            with open(os.path.join(variants, "index.json"), "w") as index_file:
+                import json
+                json.dump({"variants": expected}, index_file)
+            self.assertEqual(expected, variant_index(data))
+            self.assertEqual(os.path.join(variants, "class.shp1"),
+                             artifact_path(data, variant="class"))
+            self.assertEqual(os.path.join(data, "shapes", "heap.shp1"),
+                             artifact_path(data))
+
+    def test_missing_selected_variant_still_exposes_existing_modes(self):
+        import json
+        from backend.mat.engine import MatQueryEngine
+        with tempfile.TemporaryDirectory() as data:
+            variants = os.path.join(data, "shapes", "variants")
+            os.makedirs(variants)
+            with open(os.path.join(variants, "index.json"), "w") as index_file:
+                json.dump({"variants": [{"id": "class", "semantics": "multiset"}]}, index_file)
+            engine = object.__new__(MatQueryEngine)
+            engine._data_shapes = mock.Mock(return_value=data)
+            payload = engine.shapes("dump", variant="exact")
+            self.assertEqual([], payload["shapes"])
+            self.assertEqual("exact", payload["variant"])
+            self.assertEqual(["class"], [item["id"] for item in payload["variants"]])
 
     def test_artifact_path_deterministic(self):
         a = artifact_path("/data", "org.gradle.util.Path")

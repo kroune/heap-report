@@ -137,10 +137,10 @@ internal object ShapeEdgeAccountingVerifier {
         for (edge in result.edges) {
             val source = entriesById.getValue(edge.shapeId)
             if (source.id !in nonExemptShapes && !noRelaxationRules) continue
-            val expandedMultiplicity = if (source.edgesPerMember) {
-                edge.multiplicity * source.instanceCount
-            } else {
-                edge.multiplicity * (source.instanceCount / source.sccInstanceSize)
+            val expandedMultiplicity = when {
+                source.edgesTotal -> edge.multiplicity
+                source.edgesPerMember -> edge.multiplicity * source.instanceCount
+                else -> edge.multiplicity * (source.instanceCount / source.sccInstanceSize)
             }
             externalEmitted.merge(
                 ShapeEdgeKey(edge.shapeId, edge.childShapeId),

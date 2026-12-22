@@ -9,7 +9,7 @@ export const queryKeys = {
   jobs: ['jobs'] as const,
   classes: (dump: string, query: Required<ClassQuery>) => ['classes', dump, query] as const,
   trees: (dump: string) => ['trees', dump] as const,
-  shapes: (dump: string) => ['shapes', dump] as const,
+  shapes: (dump: string, variant = 'exact') => ['shapes', dump, variant] as const,
   compare: (oldId: string, newId: string) => ['compare', oldId, newId] as const,
   composition: (dump: string, className: string) => ['composition', dump, className] as const,
 };

@@ -105,14 +105,13 @@ later consumer needs it, and types are named for what they contain.
 - `cache/` — content fingerprints, checksummed atomic cache files and the
   analysis-result codec. `hprof/HeapGraphCache.kt` and
   `analysis/internal/ComponentCache.kt` persist the other cache boundaries.
-- `synthetic/` — synthetic graphs used by demos and tests.
+- `synthetic/` — synthetic graphs used by tests.
 
 ## Run
 
 ```bash
 ./gradlew build                                          # compile + all tests
 ./gradlew run --args="--help"                            # commands and typed options
-./gradlew run --args="demo --modules 3000 --verify"      # in-memory demo
 ./gradlew fatJar   # build/libs/shapes-experiment-all.jar — what the heap-report
                    # backend runs (SHAPES_JAR)
 
@@ -141,6 +140,71 @@ included in the fat JAR.
 Headline result on the synthetic 3000-module heap: 18001 objects collapse
 to 6 shapes, roots histogram is a single row `(synth.Module, 3000)` —
 exactly the spec's target.
+
+## Class and WL quotients
+
+`--local-variants DIR --local-mode MODE` skips exact-recursive collapse and
+writes exactly one selected variant: `class`, `wl-exact` or `wl-approximate`.
+It uses an unfolded graph and exact **absolute edge totals** (SHP1 edge mode
+2), so merging identities never conceals residual references. `--relax` has
+the same field-concealment and analyzer-rule semantics as exact analysis;
+the backend supplies its default `relax.tsv` to local runs too. Relaxation
+changes WL keys and feature neighborhoods, never the exact totals:
+
+```bash
+java -Xmx4g -jar build/libs/shapes-experiment-all.jar hprof-analyze \
+  --hprof ../../dumps/run-jfr-50/daemon.hprof --whole-heap \
+  --local-variants build/collapse-variants/run-jfr-50/class \
+  --local-mode class
+```
+
+Lambda inlining is enabled by default for all three modes; use
+`--no-inline-lambdas` to disable it. JVM/Kotlin lambda objects are forwarded
+to their captured targets. Displayed edges are **derived reference paths**,
+not raw heap references. Metadata retains inlined objects, bytes and roots and
+checks `visible paths + inlined raw refs − derived paths = original refs`.
+
+### Exact and approximate WL
+
+`wl-exact` performs `--local-approx-exact-depth` child-WL rounds (default 1)
+and writes that exact quotient. It does not run approximate matching.
+
+```bash
+java -Xmx4g -jar build/libs/shapes-experiment-all.jar hprof-analyze \
+  --hprof ../../dumps/run-jfr-50/daemon.hprof --whole-heap \
+  --local-variants build/collapse-variants/run-jfr-50/approx \
+  --local-mode wl-approximate --local-approx-threshold 0.20
+```
+
+`wl-approximate` uses exact-WL groups as an intermediate, but does not
+aggregate or publish a separate exact artifact. One representative of each
+exact group gets a sparse feature map from its rooted outgoing subgraph,
+capped by `--local-approx-neighborhood` (default 64 unique nodes) and
+`--local-approx-radius` (default 2). A feature is the count of a global WL
+label at each of `--local-approx-iterations` refinements (default 2),
+including iteration zero. This is a bounded WL graph-kernel approximation,
+not graph-isomorphism equality.
+
+For feature maps `x` and `y`, distance is `sqrt(1 - K(x,y) /
+sqrt(K(x,x)K(y,y)))`: identical maps have distance 0 and orthogonal maps 1.
+`--local-approx-threshold` (default 0.20) accepts a merge at or below this
+distance. Matching is greedy against the first member of each cluster, rather
+than transitive union-find, so a chain of similar graphs cannot drift away
+from its cluster center. Different classes are never merged.
+
+Cheap filters require the same class and truncation state and limit the root
+out-degree difference to `--local-approx-degree-window` (default 4).
+`--local-approx-candidates` (default 32) caps kernel comparisons per exact
+group; candidates are considered nearest-degree first. These bounds avoid
+all-pairs object comparisons. The output `index.json` records comparisons,
+cap hits, truncated vectors, accepted distances, timings and group/edge
+counts. Approximation changes only identity; the final quotient sums every
+object, byte, root and reference and passes the exact-total invariant checks.
+
+The viewer offers **DAG** and **Sugiyama** layouts. Sugiyama packs connected
+components separately, using optimal d3-dag decrossing for small components
+and ELK Layered with linear-segment placement for large components. It runs
+in a Web Worker and preserves every edge; dense hubs still require zooming.
 
 ## Persistent stage cache
 
@@ -278,7 +342,8 @@ Two noise-elimination mechanisms, both measured and opt-out:
   `set-children` (child multiplicities → 1). Every rule must state which
   merge it unblocks; the concealed edges are counted exactly
   (`--relax-stats`) and verified (`--verify-edges` exempts relaxed
-  sources). See `relax.tsv` for the validated starter rules.
+  sources). The default `relax.tsv` contains only JVM/runtime rules; keep
+  application-specific experiments in a separate explicitly supplied file.
 
 Product-level finding that shaped the feature (run-jfr-38, Gradle daemon):
 the reachable closure of any service-graph anchor is one giant blob —

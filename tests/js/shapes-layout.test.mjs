@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { computeShapesLayout } from "../../web/viz/shapes/layout.js";
+import { countNodeOverlaps } from "../../web/viz/shapes/positioned-layout.js";
 
 function node(id, extra = {}) {
   return { id, label: `C${id}`, kind: "node", count: 1, st: 10,
@@ -36,14 +37,14 @@ test("deep chains are layered iteratively without recursion", () => {
   const edges = Array.from({ length: count - 1 }, (_, i) => [i, i + 1, 1]);
   const result = computeShapesLayout(nodes, edges, "count");
   assert.equal(result.layerCount, count);
-  assert.equal(result.layoutMode, "compact", "extreme natural height retains compact mode");
+  assert.equal(result.layoutMode, "dag");
   assert.equal(result.nodes[count - 1].layer, count - 1);
   assert.equal(result.edges.length, count - 1);
   assert.ok(Number.isFinite(result.width));
   assert.ok(Number.isFinite(result.height));
 });
 
-test("auto DAG keeps moderate ranks in one global downward sequence", () => {
+test("DAG keeps moderate ranks in one global downward sequence", () => {
   const levels = 20, width = 4;
   const nodes = Array.from({ length: levels * width }, (_, i) => node(i));
   const edges = [];
@@ -64,10 +65,6 @@ test("auto DAG keeps moderate ranks in one global downward sequence", () => {
   for (const e of result.edges)
     assert.ok(result.nodes[e.t].y > result.nodes[e.s].y, "every DAG edge points downward");
 
-  const compact = computeShapesLayout(nodes, edges, "count", "compact");
-  assert.equal(compact.layoutMode, "compact");
-  assert.ok(compact.edges.some(e => compact.nodes[e.t].y < compact.nodes[e.s].y),
-    "the explicit legacy mode still exercises column folding");
 });
 
 test("extreme-wide ranks wrap toward a balanced world without folding columns", () => {
@@ -95,12 +92,33 @@ test("parallel edges retain exact totals for both multiplicity modes", () => {
     [2, 3, 3],
     [1, 1, 99],
   ], "shallow");
-  assert.equal(result.edges.length, 3, "condensation self-loops are ignored");
+  assert.equal(result.edges.length, 4, "exact-total self-loops stay visible in the payload");
   assert.equal(result.edges[0].total, 7 * Math.floor(120 / 4));
   assert.equal(result.edges[1].total, 3 * Math.floor(120 / 4));
   assert.equal(result.edges[2].total, 15);
-  assert.equal(result.edges.reduce((sum, e) => sum + e.total, 0), 315);
+  assert.equal(result.edges[3].total, 99);
+  assert.equal(result.edges.reduce((sum, e) => sum + e.total, 0), 414);
   assert.equal(result.emax, 210);
+  assert.equal(result.cycleCount, 1);
+});
+
+test("absolute totals need no instance multiplication and cycles still layer", () => {
+  const nodes = [
+    node(0, { count: 100, edgesPerMember: false, edgesTotal: true }),
+    node(1, { count: 50, edgesPerMember: false, edgesTotal: true }),
+  ];
+  const result = computeShapesLayout(nodes, [[0, 1, 7], [1, 0, 3], [0, 0, 11]], "shallow");
+  assert.deepEqual(result.edges.map(e => e.total), [7, 3, 11]);
+  assert.equal(result.cycleCount, 2);
+  assert.ok(result.nodes.some(nd => nd.layer > 0), "one non-back edge still forms a layer");
+});
+
+test("DAG uses longest-path layers for local and exact quotients", () => {
+  const nodes = [0, 1, 2, 3].map(id => node(id, { edgesTotal: true }));
+  const edges = [[0, 3, 1], [0, 1, 1], [1, 2, 1], [2, 3, 1]];
+  const dag = computeShapesLayout(nodes, edges, "count");
+  assert.equal(dag.nodes[3].layer, 3);
+  assert.equal(dag.layoutMode, "dag");
 });
 
 test("complete SCCs become structured containers while legacy SCCs stay circular", () => {
@@ -128,4 +146,19 @@ test("zero-valued metrics still produce finite radii and coordinates", () => {
     assert.ok(Number.isFinite(nd.x));
     assert.ok(Number.isFinite(nd.y));
   }
+});
+
+test("swept overlap counting matches pairwise checks without quadratic sparse-graph work", () => {
+  const nodes = Array.from({ length: 100 }, (_, id) => ({
+    id, x: (id * 37) % 31, y: (id * 19) % 29, hw: 1, hh: 1,
+  }));
+  let expected = 0;
+  for (let a = 0; a < nodes.length; a++) {
+    for (let b = a + 1; b < nodes.length; b++) {
+      if (Math.abs(nodes[a].x - nodes[b].x) < 2 && Math.abs(nodes[a].y - nodes[b].y) < 2) expected++;
+    }
+  }
+  assert.equal(countNodeOverlaps(nodes), expected);
+  const separated = Array.from({ length: 6000 }, (_, id) => ({ id, x: id * 4, y: 0, hw: 1, hh: 1 }));
+  assert.equal(countNodeOverlaps(separated), 0);
 });
