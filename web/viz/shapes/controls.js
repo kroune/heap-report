@@ -60,7 +60,7 @@ export function shapesToolbar(vm, ctx) {
   bar.appendChild(grp);
   const note = document.createElement("span");
   note.className = "flab";
-  note.textContent = `exact structural collapse, ${ctx.fmtN(vm.shapeCount)} shapes`;
+  note.textContent = `exact structural collapse, ${ctx.fmtN(vm.nodeCount)} nodes`;
   bar.appendChild(note);
   bar.appendChild(analysisControls(vm, ctx));
   return bar;

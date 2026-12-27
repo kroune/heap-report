@@ -12,8 +12,9 @@ from backend.mat.shapes import (PIPELINE_VERSION, WL_ALGORITHM, WL_DEFAULTS,
                                 normalize_wl_config, variant_index, _validate_projection)
 
 
-def build_shp1(labels, shapes, edges, roots, scc_details=None):
-    """Mirror Shp1ArtifactWriter, including optional SCC1 member graphs."""
+def build_shp1(labels, shapes, edges, roots, scc_details=None, sections=True,
+               flattened_edges=None):
+    """Mirror the current SCC3/FQG1 writer with independently editable edges."""
     out = [b"SHP1"]
     out.append(struct.pack(">i", len(labels)))
     for l in labels:
@@ -33,18 +34,76 @@ def build_shp1(labels, shapes, edges, roots, scc_details=None):
     out.append(struct.pack(">i", len(roots)))
     for r in roots:
         out.append(struct.pack(">iq", *r))
-    if scc_details is not None:
-        out.append(b"SCC2")
-        out.append(struct.pack(">i", len(scc_details)))
-        for detail in scc_details:
-            shape_id, members = detail[:2]
-            complete = detail[2] if len(detail) > 2 else True
-            out.append(struct.pack(">iiB", shape_id, len(members), 1 if complete else 0))
-            for member in members:
-                out.append(struct.pack(">iii", member["labelIdx"],
-                                       member.get("count", 1), len(member["internal"])))
-                for target, mult in member["internal"]:
-                    out.append(struct.pack(">ii", target, mult))
+    if not sections:
+        return b"".join(out)
+
+    details_by_id = {detail[0]: detail[1] for detail in (scc_details or [])}
+    out.append(b"SCC3")
+    out.append(struct.pack(">i", len(scc_details or [])))
+    for detail in scc_details or []:
+        shape_id, members = detail[:2]
+        complete = detail[2] if len(detail) > 2 else True
+        out.append(struct.pack(">iiB", shape_id, len(members), 1 if complete else 0))
+        for member in members:
+            out.append(struct.pack(">iii", member["labelIdx"],
+                                   member.get("count", 1), len(member["internal"])))
+            for target, mult in member["internal"]:
+                out.append(struct.pack(">ii", target, mult))
+
+    flat_nodes, offsets = [], {}
+    for shape_id, shape in enumerate(shapes):
+        offsets[shape.get("id", shape_id)] = len(flat_nodes)
+        if shape["kind"] == 2:
+            members = details_by_id.get(shape.get("id", shape_id), [])
+            instances = shape["count"] // shape["sccSize"]
+            for member_index, member in enumerate(members):
+                first = member_index == 0
+                flat_nodes.append({
+                    "shapeId": shape.get("id", shape_id), "memberIndex": member_index,
+                    "count": member.get("count", 1) * instances,
+                    "shallowTotal": shape["shallowTotal"] if first else 0,
+                    "shallowMin": shape["shallowMin"] if first else 0,
+                    "shallowMax": shape["shallowMax"] if first else 0,
+                    "roots": shape["roots"] if first else 0,
+                })
+        else:
+            flat_nodes.append({
+                "shapeId": shape.get("id", shape_id), "memberIndex": -1,
+                "count": shape["count"], "shallowTotal": shape["shallowTotal"],
+                "shallowMin": shape["shallowMin"], "shallowMax": shape["shallowMax"],
+                "roots": shape["roots"],
+            })
+
+    if flattened_edges is None:
+        totals = {}
+        def add_edge(source, target, mult):
+            if mult:
+                totals[source, target] = totals.get((source, target), 0) + mult
+        for source, target, mult in edges:
+            row = shapes[source]
+            expanded = mult if row.get("edgesTotal") else mult * (
+                row["count"] if row["edgesPerMember"] else row["count"] // row["sccSize"])
+            add_edge(offsets[source], offsets[target], expanded)
+        for shape_id, members in details_by_id.items():
+            row = shapes[shape_id]
+            instances = row["count"] // row["sccSize"]
+            for source_member, member in enumerate(members):
+                for target_member, mult in member["internal"]:
+                    add_edge(offsets[shape_id] + source_member,
+                             offsets[shape_id] + target_member,
+                             mult * member.get("count", 1) * instances)
+        flattened_edges = [[source, target, mult]
+                           for (source, target), mult in sorted(totals.items())]
+
+    out.append(b"FQG1")
+    out.append(struct.pack(">i", len(flat_nodes)))
+    for node in flat_nodes:
+        out.append(struct.pack(">iiqqqqq", node["shapeId"], node["memberIndex"],
+                               node["count"], node["shallowTotal"], node["shallowMin"],
+                               node["shallowMax"], node["roots"]))
+    out.append(struct.pack(">i", len(flattened_edges)))
+    for edge in flattened_edges:
+        out.append(struct.pack(">iiq", *edge))
     return b"".join(out)
 
 
@@ -62,6 +121,10 @@ class TestShp1(unittest.TestCase):
               "edgesPerMember": True}],
             [(0, 1, 2)],
             [(0, 30)],
+            [(1, [
+                {"labelIdx": 0, "internal": [[1, 2]]},
+                {"labelIdx": 1, "count": 2, "internal": [[0, 1]]},
+            ])],
         )
         with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
             f.write(fixture)
@@ -192,28 +255,21 @@ class TestShp1(unittest.TestCase):
             finally:
                 os.remove(path)
 
-    def test_legacy_scc1_section_is_skipped(self):
-        import json
+    def test_legacy_scc_sections_are_rejected(self):
         row = {"hi": 0, "lo": 1, "kind": 2, "labelIdx": 0, "count": 2,
                "shallowTotal": 10, "shallowMin": 5, "shallowMax": 5,
                "roots": 0, "sccSize": 2, "internalEdges": 2,
                "edgesPerMember": False}
-        legacy = [b"SCC1", struct.pack(">i", 1), struct.pack(">iiB", 0, 2, 1),
-                  struct.pack(">ii", 1, 1), struct.pack(">ii", 1, 1),
-                  struct.pack(">ii", 2, 1), struct.pack(">ii", 0, 1)]
-        encoded = json.dumps({"objects": 2}).encode()
-        fixture = (build_shp1(["scc[A,B]", "A", "B"], [row], [], [])
-                   + b"".join(legacy)
-                   + b"SMD1" + struct.pack(">i", len(encoded)) + encoded)
-        with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
-            f.write(fixture)
-            path = f.name
-        try:
-            payload = parse_shp1(path)
-        finally:
-            os.remove(path)
-        self.assertNotIn("members", payload["shapes"][0])
-        self.assertEqual(payload["analysis"], {"objects": 2})
+        prefix = build_shp1(["scc[A,B]", "A", "B"], [row], [], [], sections=False)
+        for magic in (b"SCC1", b"SCC2"):
+            with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
+                f.write(prefix + magic)
+                path = f.name
+            try:
+                with self.assertRaisesRegex(RuntimeError, "re-analyze"):
+                    parse_shp1(path)
+            finally:
+                os.remove(path)
 
     def test_rejects_invalid_scc_member_graph(self):
         row = {"hi": 0, "lo": 1, "kind": 2, "labelIdx": 0, "count": 2,
@@ -355,7 +411,8 @@ class TestShp1(unittest.TestCase):
                "edgesPerMember": False}
         metadata = {"objects": 8, "relaxation": {"setChildrenConcealedObjects": 5}}
         encoded = json.dumps(metadata).encode()
-        fixture = build_shp1(["scc[C]"], [row], [], []) + b"SMD1" + \
+        details = [(0, [{"labelIdx": 0, "count": 3, "internal": []}], False)]
+        fixture = build_shp1(["scc[C]"], [row], [], [], details) + b"SMD1" + \
             struct.pack(">i", len(encoded)) + encoded
         with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
             f.write(fixture)
@@ -371,7 +428,7 @@ class TestShp1(unittest.TestCase):
                "roots": 0, "sccSize": 1, "internalEdges": 0,
                "edgesPerMember": False}
         valid = build_shp1(["C"], [row], [], [])
-        invalid_edge = build_shp1(["C"], [row], [(0, 1, 1)], [])
+        invalid_edge = build_shp1(["C"], [row], [(0, 1, 1)], [], flattened_edges=[])
         for fixture in (valid[:-1], invalid_edge, valid + b"junk"):
             with tempfile.NamedTemporaryFile(suffix=".shp1", delete=False) as f:
                 f.write(fixture)

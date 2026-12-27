@@ -1,5 +1,7 @@
 package shapes.cache
 
+import shapes.analysis.FlattenedShapeEdge
+import shapes.analysis.FlattenedShapeNode
 import shapes.analysis.SccMemberConnection
 import shapes.analysis.SccMemberEntry
 import shapes.analysis.ShapeAnalysisResult
@@ -58,6 +60,23 @@ internal fun writeCachedAnalysis(analysis: CachedAnalysis, writer: CachePayloadW
     for ((shapeId, count) in result.rootsHistogram) {
         writer.output.writeInt(shapeId)
         writer.output.writeLong(count)
+    }
+
+    writer.output.writeInt(result.flattenedNodes.size)
+    for (node in result.flattenedNodes) {
+        writer.output.writeInt(node.shapeId)
+        writer.output.writeInt(node.memberIndex)
+        writer.output.writeLong(node.instanceCount)
+        writer.output.writeLong(node.shallowTotal.toLong())
+        writer.output.writeLong(node.shallowMin.toLong())
+        writer.output.writeLong(node.shallowMax.toLong())
+        writer.output.writeLong(node.rootCount)
+    }
+    writer.output.writeInt(result.flattenedEdges.size)
+    for (edge in result.flattenedEdges) {
+        writer.output.writeInt(edge.sourceNodeId)
+        writer.output.writeInt(edge.targetNodeId)
+        writer.output.writeLong(edge.multiplicity)
     }
 
     val stats = analysis.relaxationStats
@@ -139,6 +158,40 @@ internal fun readCachedAnalysis(reader: CachePayloadReader): CachedAnalysis {
         val count = reader.input.readNonNegativeLong()
         require(rootsHistogram.put(shapeId, count) == null) { "duplicate root histogram entry" }
     }
+    val flattenedNodeCount = reader.input.readCount()
+    val flattenedNodes = List(flattenedNodeCount) {
+        FlattenedShapeNode(
+            shapeId = reader.input.readCount(entryCount - 1),
+            memberIndex = reader.input.readInt(),
+            instanceCount = reader.input.readNonNegativeLong(),
+            shallowTotal = reader.input.readLong().toULong(),
+            shallowMin = reader.input.readLong().toULong(),
+            shallowMax = reader.input.readLong().toULong(),
+            rootCount = reader.input.readNonNegativeLong(),
+        )
+    }
+    var flattenedCursor = 0
+    for (entry in entries) {
+        val memberCount = if (entry.kind == ShapeKind.SCC) entry.members.orEmpty().size else 1
+        repeat(memberCount) { memberIndex ->
+            val node = flattenedNodes.getOrNull(flattenedCursor++)
+            requireNotNull(node) { "truncated flattened node table" }
+            require(node.shapeId == entry.id &&
+                node.memberIndex == (if (entry.kind == ShapeKind.SCC) memberIndex else -1)) {
+                "non-canonical flattened node ids"
+            }
+        }
+    }
+    require(flattenedCursor == flattenedNodes.size) { "unexpected flattened nodes" }
+    val flattenedEdgeCount = reader.input.readCount()
+    val flattenedEdges = List(flattenedEdgeCount) {
+        FlattenedShapeEdge(
+            sourceNodeId = reader.input.readCount(flattenedNodeCount - 1),
+            targetNodeId = reader.input.readCount(flattenedNodeCount - 1),
+            multiplicity = reader.input.readNonNegativeLong(),
+        )
+    }
+
     val stats = ShapeRelaxationStats().apply {
         classOnlyHiddenEdges = reader.input.readNonNegativeLong()
         setChildrenHiddenEdges = reader.input.readNonNegativeLong()
@@ -146,7 +199,14 @@ internal fun readCachedAnalysis(reader: CachePayloadReader): CachedAnalysis {
         setChildrenConcealedObjects = reader.input.readNonNegativeLong()
     }
     return CachedAnalysis(
-        ShapeAnalysisResult(reachableObjectCount, entries, edges, rootsHistogram),
+        ShapeAnalysisResult(
+            reachableObjectCount,
+            entries,
+            edges,
+            rootsHistogram,
+            flattenedNodes,
+            flattenedEdges,
+        ),
         stats,
     )
 }
@@ -163,4 +223,4 @@ private fun java.io.DataInputStream.readNonNegativeLong(): Long {
     return value
 }
 
-private const val ANALYSIS_CACHE_MAGIC = "SHPA1"
+private const val ANALYSIS_CACHE_MAGIC = "SHPA2"

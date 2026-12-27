@@ -18,9 +18,8 @@ const RUN_CLASS = 'run:class';
 const RUN_WL_EXACT = 'run:wl-exact';
 const RUN_WL_APPROXIMATE = 'run:wl-approximate';
 type LayoutMode = 'dag' | 'sugiyama';
-type ViewSettings = { metric: 'shallow' | 'count'; variant: string; layoutMode: LayoutMode;
-  granularity: 'auto' | 'roles' | 'packages2' };
-const DEFAULT_VIEW: ViewSettings = { metric: 'shallow', variant: 'exact', layoutMode: 'dag', granularity: 'auto' };
+type ViewSettings = { metric: 'shallow' | 'count'; variant: string; layoutMode: LayoutMode };
+const DEFAULT_VIEW: ViewSettings = { metric: 'shallow', variant: 'exact', layoutMode: 'dag' };
 
 const payloadRevisions = new WeakMap<object, number>();
 let nextPayloadRevision = 1;
@@ -72,7 +71,6 @@ function loadViewSettings(): ViewSettings {
       metric: saved.metric === 'count' ? 'count' : 'shallow',
       variant: typeof saved.variant === 'string' ? saved.variant : 'exact',
       layoutMode: saved.layoutMode === 'sugiyama' ? 'sugiyama' : 'dag',
-      granularity: saved.granularity === 'packages2' ? 'packages2' : saved.granularity === 'roles' ? 'roles' : 'auto',
     };
   } catch { return DEFAULT_VIEW; }
 }
@@ -81,7 +79,7 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
   const repository = useRepository();
   const queryClient = useQueryClient();
   const [view, setView] = useState<ViewSettings>(loadViewSettings);
-  const { metric, variant, layoutMode, granularity } = view;
+  const { metric, variant, layoutMode } = view;
   const updateView = (patch: Partial<ViewSettings>) => setView(current => ({ ...current, ...patch }));
   const setVariant = (variant: string) => updateView({ variant });
   const [pendingJob, setPendingJob] = useState<number | null>(null);
@@ -181,22 +179,22 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
     if (variant === 'exact') return;
     if (query.data === null || (query.data && !variants.some(item => item.id === variant))) setVariant('exact');
   }, [query.data, variant, variants]);
-  const effectiveGranularity = granularity === 'auto'
-    ? (query.data?.shapes.length || 0) > 500 ? 'packages2' : 'roles' : granularity;
   const baseVm = useMemo(() => dump ? shapesViewModel(query.data, dump.id, {
-    metric, layoutMode: 'dag', granularity: effectiveGranularity,
-  }) : null, [dump, query.data, metric, effectiveGranularity]);
-  const workerBase = baseVm && 'layout' in baseVm ? baseVm.layout : null;
+    metric, layoutMode: 'dag',
+  }) : null, [dump, query.data, metric]);
+  const workerBase = baseVm && 'flatLayout' in baseVm ? baseVm.flatLayout : null;
   const workerLayout = layoutMode === 'sugiyama';
   const layoutQuery = useQuery({
-    queryKey: ['shapes-worker-layout', dump?.id, variant, metric, granularity, layoutMode, payloadRevision(query.data)],
+    queryKey: ['shapes-worker-layout', dump?.id, variant, metric, layoutMode, payloadRevision(query.data)],
     queryFn: ({ signal }) => layoutWithEngine(workerBase, signal),
     enabled: workerLayout && workerBase !== null,
     retry: false, staleTime: Infinity,
   });
   const vm = useMemo(() => {
-    if (!workerLayout || !workerBase || !layoutQuery.data) return baseVm;
-    return { ...baseVm, layoutMode, layout: applySugiyamaLayout(workerBase, layoutQuery.data) };
+    if (!workerLayout) return baseVm;
+    if (!workerBase || !layoutQuery.data) return null;
+    const layout = applySugiyamaLayout(workerBase, layoutQuery.data);
+    return { ...baseVm, layoutMode, nodes: layout.nodes, layout };
   }, [baseVm, workerLayout, workerBase, layoutMode, layoutQuery.data]);
   if (!dump) return <EmptyState>Select a heap dump to explore exact structural shapes.</EmptyState>;
   if (blocked) return <EmptyState>Dump “{dump.id}” is {dump.state}.{dump.error ? ` ${dump.error}` : ''}</EmptyState>;
@@ -233,14 +231,6 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
         </MenuItem>}
       </Select>
     </>}
-    <Typography variant="caption" color="text.secondary">Graph</Typography>
-    <Select size="small" value={granularity} onChange={(event) => updateView({
-      granularity: event.target.value === 'packages2' ? 'packages2' : 'roles' })}
-      inputProps={{ 'aria-label': 'Graph granularity' }}>
-      <MenuItem value="auto">Auto (packages for large graphs)</MenuItem>
-      <MenuItem value="roles">Class roles</MenuItem>
-      <MenuItem value="packages2">Packages (2 segments)</MenuItem>
-    </Select>
     <Typography variant="caption" color="text.secondary">Layout</Typography>
     <ToggleButtonGroup exclusive size="small" value={layoutMode}
       onChange={(_event, value) => value && updateView({ layoutMode: value })}>
@@ -249,8 +239,8 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
     {!inline && <Button size="small" variant="outlined" onClick={analyze} disabled={runDisabled}>
       Analyze exact recursive
     </Button>}
-    {query.data && <Typography variant="caption" color="text.secondary">
-      {query.data.shapes.length.toLocaleString()} roles · {selectedVariant?.wl
+    {baseVm && 'nodeCount' in baseVm && <Typography variant="caption" color="text.secondary">
+      {baseVm.nodeCount.toLocaleString()} nodes · {selectedVariant?.wl
         ? 'WL approximate identity · exact totals' : selectedVariant?.wlBaseline
           ? 'WL exact identity · exact totals' : variant === 'exact'
             ? 'exact recursive identity' : 'class identity · exact totals'}
@@ -264,14 +254,9 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
       onRun={(config) => analyzeLocal('wl-approximate', config)} busy={analysisBusy} onClose={() => setWlOpen(false)} />}
     {status && <Alert severity={status.includes('failed') ? 'error' : 'info'} sx={{ mb: 1 }}>{status}</Alert>}
     {workerLayout && layoutQuery.isLoading &&
-      <Alert severity="info" sx={{ mb: 1 }}>Sugiyama is laying out the full DAG in a Web Worker…</Alert>}
+      <Alert severity="info" sx={{ mb: 1 }}>Sugiyama/ELK is laying out the full graph in a Web Worker…</Alert>}
     {workerLayout && layoutQuery.isError &&
       <Alert severity="error" sx={{ mb: 1 }}>Sugiyama failed: {errorMessage(layoutQuery.error)}</Alert>}
-    {workerLayout && !!layoutQuery.data?.fallbackComponentCount &&
-      <Alert severity="info" sx={{ mb: 1 }}>
-        DAG placement was used for {layoutQuery.data.fallbackComponentCount.toLocaleString()} large
-        {layoutQuery.data.fallbackComponentCount === 1 ? ' component' : ' components'} because ELK was too expensive.
-      </Alert>}
     {vm && 'layout' in vm && vm.layout.overlapCount > 0 &&
       <Alert severity="error" sx={{ mb: 1 }}>{vm.layoutMode} left {vm.layout.overlapCount.toLocaleString()} overlapping node pairs.</Alert>}
     {query.isLoading ? <LoadingState>Loading heap-wide shapes…</LoadingState>
@@ -285,6 +270,6 @@ export function ShapesTab({ dump, inline }: { dump: DumpInfo | null; inline: boo
           </Typography>
           {!inline && <Button variant="outlined" onClick={analyze}
             disabled={runDisabled}>Analyze exact recursive</Button>}
-        </Box> : <ShapesCanvas vm={vm} />}
+        </Box> : vm ? <ShapesCanvas vm={vm} /> : null}
   </Card>;
 }

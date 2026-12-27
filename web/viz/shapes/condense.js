@@ -1,9 +1,12 @@
-/* Strongly connected component condensation for local class/WL quotients.
- * The exact recursive baseline is already a DAG; local quotients need this
- * step to preserve their shallow hierarchy instead of creating long back-edge
- * chains. Tarjan is iterative, so deep graphs cannot overflow the call stack. */
+/* Strongly connected component condensation for the DAG representation.
+ * Multi-role SCCs retain their complete role graph for the nested container;
+ * the ELK representation bypasses this step and uses the flat cyclic graph. */
 
-import { edgeTotal } from "./granularity.js";
+export function edgeTotal(source, mult) {
+  if (source.edgesTotal === true) return mult;
+  if (source.edgesPerMember === true) return mult * source.count;
+  return mult * Math.max(1, Math.floor(source.count / source.sccSize));
+}
 
 export function condenseShapes(payload) {
   const nodes = payload.shapes, count = nodes.length;
@@ -41,30 +44,55 @@ export function condenseShapes(payload) {
   }
 
   const idByShape = new Int32Array(count);
+  const memberIndexByShape = new Int32Array(count).fill(-1);
   const shapes = components.map((members, id) => {
     for (const member of members) idByShape[member] = id;
     if (members.length === 1) return { ...nodes[members[0]], id, edgesPerMember: false, edgesTotal: true };
-    const labels = members.map(member => nodes[member].label);
-    return { id, kind: "scc", label: `scc[${labels.slice(0, 3).join(",")}${labels.length > 3 ? `, +${labels.length - 3}` : ""}]`,
+    members.forEach((member, index) => { memberIndexByShape[member] = index; });
+    return {
+      id,
+      kind: "scc",
+      label: "SCC",
       count: members.reduce((sum, member) => sum + nodes[member].count, 0),
       shallowTotal: members.reduce((sum, member) => sum + nodes[member].shallowTotal, 0),
       shallowMin: Math.min(...members.map(member => nodes[member].shallowMin)),
       shallowMax: Math.max(...members.map(member => nodes[member].shallowMax)),
       roots: members.reduce((sum, member) => sum + nodes[member].roots, 0),
-      sccSize: members.length, sccRoleCount: members.length,
-      internalEdges: 0, edgesPerMember: false, edgesTotal: true,
-      members: null, membersComplete: false };
+      sccSize: members.length,
+      sccRoleCount: members.length,
+      internalEdges: 0,
+      edgesPerMember: false,
+      edgesTotal: true,
+      members: members.map(member => ({
+        label: nodes[member].label,
+        count: 1,
+        objectCount: nodes[member].count,
+        internal: [],
+      })),
+      membersComplete: true,
+    };
   });
-  const edges = new Map();
+
+  const edges = new Map(), internal = new Map();
   for (const [sourceId, targetId, mult] of payload.edges || []) {
     const source = idByShape[sourceId], target = idByShape[targetId];
     const total = edgeTotal(nodes[sourceId], mult);
-    if (source === target && shapes[source].kind === "scc") {
+    if (source === target && shapes[source].sccRoleCount > 1) {
+      const sourceMember = memberIndexByShape[sourceId], targetMember = memberIndexByShape[targetId];
+      const key = `${source},${sourceMember},${targetMember}`;
+      internal.set(key, (internal.get(key) || 0) + total);
       shapes[source].internalEdges += total;
       continue;
     }
     const key = `${source},${target}`;
     edges.set(key, (edges.get(key) || 0) + total);
+  }
+  for (const [key, mult] of internal) {
+    const [source, sourceMember, targetMember] = key.split(",").map(Number);
+    shapes[source].members[sourceMember].internal.push([targetMember, mult]);
+  }
+  for (const shape of shapes) {
+    for (const member of shape.members || []) member.internal.sort((a, b) => a[0] - b[0]);
   }
   return { shapes, edges: [...edges].map(([key, mult]) => [...key.split(",").map(Number), mult]) };
 }

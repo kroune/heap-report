@@ -36,10 +36,11 @@ Spec section references below are to SHAPES.md.
   multiplicity is **per member** of the source shape (expanded totals =
   mult × instanceCount). Non-uniform merged SCCs emit per-collapsed-instance
   totals instead (`edgesPerMember = false`).
-- **Phase 5 emit** — binary artifact (`SHP1` magic plus `SCC1` member-graph
-  section; layout documented in `artifact/Shp1ArtifactWriter.kt`). SCC1
-  preserves canonical member classes and every internal target/multiplicity
-  for the nested shapes UI.
+- **Phase 5 emit** — binary artifact (`SHP1` with `SCC3` and `FQG1`; layout
+  documented in `artifact/Shp1ArtifactWriter.kt`). SCC3 preserves every SCC
+  member group and internal connection without a size cap. FQG1 exports
+  ordinary flattened nodes with exact aggregates and absolute edges between
+  source/target member groups for cyclic layouts.
 - **Correctness invariants** — `ShapeInvariantVerifier` implements smoke
   tests 1–4; `ShapeEdgeAccountingVerifier` (`--verify-edges`) re-derives
   every reference against the artifact; determinism is covered by tests.
@@ -94,7 +95,7 @@ later consumer needs it, and types are named for what they contain.
   acyclic interner, WL refinement and the cyclic collapser behind it),
   `ShapeAggregator` → `ShapeAnalysisResult`.
 - `relaxation/` — typed structural/field rules, TSV parser and exact counters.
-- `artifact/` — SHP1/SCC1 writer.
+- `artifact/` — SHP1/SCC3/FQG1 writer.
 - `verification/` — invariant and full edge-accounting verifiers; both take
   the facts they audit as plain arguments.
 - `report/` — sinks: console summary, JSON reports, extraction stats, edge
@@ -201,10 +202,13 @@ cap hits, truncated vectors, accepted distances, timings and group/edge
 counts. Approximation changes only identity; the final quotient sums every
 object, byte, root and reference and passes the exact-total invariant checks.
 
-The viewer offers **DAG** and **Sugiyama** layouts. Sugiyama packs connected
-components separately, using optimal d3-dag decrossing for small components
-and ELK Layered with linear-segment placement for large components. It runs
-in a Web Worker and preserves every edge; dense hubs still require zooming.
+The viewer offers **DAG** and **Sugiyama** layouts. DAG nests complete SCC
+member graphs in containers. Sugiyama instead uses the flattened FQG1 graph:
+SCC members are ordinary nodes and cyclic components go directly to the
+optimized ELK Layered WASM build. Small acyclic components use optimal d3-dag
+decrossing; large acyclic components use ELK. Every edge is preserved, layout
+runs in a Web Worker, and failures are reported instead of silently using DAG
+coordinates.
 
 ## Persistent stage cache
 
@@ -402,8 +406,8 @@ pressure instead of growing the Java heap. Pipeline:
    take a **lazy-WL** path: one streaming pass computes an isomorphism-
    invariant signature (member count, internal edge count, class histogram,
    external child-shape totals, relaxation rules applied). A unique signature
-   — the common case, including the mega-SCC — interns the shape with no WL
-   refinement at all. On collision, exact ordered primitive CSR comparisons
+   — the common case, including the mega-SCC — interns the shape identity with
+   no WL adjudication. A complete presentation quotient is still emitted. On collision, exact ordered primitive CSR comparisons
    run first. Remaining candidates materialize independent exact WL canonical
    forms in parallel (the same machinery as small SCCs). Every submitted form
    is joined before adjudication or advancing to another component; adjudication
@@ -412,11 +416,9 @@ pressure instead of growing the Java heap. Pipeline:
    Ordered duplicates merge at any size. Colliding pairs beyond 2^21 members
    otherwise stay distinct (the conservative direction) with a logged warning.
    Large scanned SCC summaries are partitioned over disjoint object ranges.
-   Lazy shapes up
-   to 2^20 members still carry the full per-member artifact payload
-   (`membersComplete=true`, presentational member order); above that the
-   payload is capped at the top 50 classes. Aggregate external edge totals
-   replace per-member edge rows either way.
+   Every lazy shape carries its complete presentation quotient regardless of
+   size. FQG1 separately aggregates exact flat-node statistics and absolute
+   source/target member-group edges across all merged component instances.
 
 Semantics notes, pinned by measurement on run-jfr-38:
 

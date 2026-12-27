@@ -1,6 +1,6 @@
 # SHAPES.md — exact structural collapse for the heap graph
 
-Status: **supported heap-wide implementation; pipeline v8.** When this
+Status: **supported heap-wide implementation; pipeline v12.** When this
 document and the code disagree, one of them is wrong — update both in the
 same commit.
 
@@ -89,13 +89,14 @@ projected-edge totals against the extractor's independent counters
 `setChildrenConcealedObjects`: it is the real scope population, not merely
 the sum of visible quotient-SCC counts.
 
-Pipeline v5 appended an optional `SCC1` section (after the roots histogram,
-before `SMD1`) containing each stored SCC member's class and exact internal
-`(targetMember, multiplicity)` connections. The shapes canvas uses it to
-render the member graph inside an SCC box instead of treating the cycle as an
-opaque circle. The `membersComplete` flag says whether all members and
-connections are present; SCCs beyond the payload cap (2^20 members) store
-only their most frequent classes.
+Current artifacts require `SCC3` and `FQG1` sections between the roots
+histogram and optional `SMD1`. SCC3 stores every SCC's complete WL quotient
+and internal connections without a member cap. FQG1 flattens non-SCC shapes
+and SCC member groups into ordinary nodes with exact count/shallow/root
+aggregates; its absolute-total edges name both endpoint groups, including
+SCC-to-SCC connections. DAG uses SCC3 for nested containers, while cyclic
+layouts use FQG1 directly. SCC1/SCC2 artifacts and pre-FQG1 analysis caches
+are rejected rather than silently reused.
 
 ## Definitions
 

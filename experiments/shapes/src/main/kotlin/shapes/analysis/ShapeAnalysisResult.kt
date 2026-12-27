@@ -49,11 +49,44 @@ data class ShapeEdge(
     val multiplicity: Long,
 )
 
+/** One ordinary node in the flattened quotient graph used by cyclic layouts. */
+data class FlattenedShapeNode(
+    val shapeId: Int,
+    /** SCC member-group index, or -1 for a non-SCC shape. */
+    val memberIndex: Int,
+    val instanceCount: Long,
+    val shallowTotal: ULong,
+    val shallowMin: ULong,
+    val shallowMax: ULong,
+    val rootCount: Long,
+)
+
+/** Absolute totals between flattened node ids; no per-instance expansion is needed. */
+data class FlattenedShapeEdge(
+    val sourceNodeId: Int,
+    val targetNodeId: Int,
+    val multiplicity: Long,
+)
+
 class ShapeAnalysisResult(
     val reachableObjectCount: Long,
     val entries: List<ShapeEntry>,
     val edges: List<ShapeEdge>,
     val rootsHistogram: Map<Int, Long>,
+    val flattenedNodes: List<FlattenedShapeNode> = entries.map { entry ->
+        FlattenedShapeNode(
+            entry.id,
+            -1,
+            entry.instanceCount,
+            entry.shallowTotal,
+            entry.shallowMin,
+            entry.shallowMax,
+            entry.rootCount,
+        )
+    },
+    val flattenedEdges: List<FlattenedShapeEdge> = edges.map { edge ->
+        FlattenedShapeEdge(edge.shapeId, edge.childShapeId, edge.multiplicity)
+    },
 ) {
     fun edgesOf(shapeId: Int): List<ShapeEdge> = edges.filter { it.shapeId == shapeId }
 }

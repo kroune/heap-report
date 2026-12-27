@@ -105,7 +105,7 @@ fun runHprofAnalyze(config: HprofAnalyzeConfig, log: KLogger = logger) {
             relaxations = actualRelaxations
             val actualShapes = graph.collapse(actualComponents, actualRelaxations, log)
             shapes = actualShapes
-            val result = graph.aggregate(actualComponents, actualShapes, log)
+            val result = graph.aggregate(actualComponents, actualShapes, actualRelaxations, log)
             CachedAnalysis(result, actualShapes.relaxationStats).also { computed ->
                 if (analysisKey != null) {
                     cache.write(HprofCacheStage.ANALYSIS, analysisKey) { writer ->

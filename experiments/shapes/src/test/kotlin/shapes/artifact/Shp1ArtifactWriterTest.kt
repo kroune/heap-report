@@ -46,7 +46,7 @@ class Shp1ArtifactWriterTest {
                 assertEquals(0, input.readInt())
                 assertEquals(1, input.readLong())
 
-                assertEquals("SCC2", input.readMagic())
+                assertEquals("SCC3", input.readMagic())
                 assertEquals(1, input.readInt())
                 assertEquals(0, input.readInt())
                 assertEquals(2, input.readInt())
@@ -63,6 +63,25 @@ class Shp1ArtifactWriterTest {
                 assertEquals(1, input.readInt())  // connections
                 assertEquals(0, input.readInt())  // target group
                 assertEquals(1, input.readInt())  // multiplicity
+
+                assertEquals("FQG1", input.readMagic())
+                assertEquals(2, input.readInt())
+                for (memberIndex in 0 until 2) {
+                    assertEquals(0, input.readInt())  // source SCC shape
+                    assertEquals(memberIndex, input.readInt())
+                    assertEquals(1, input.readLong())
+                    assertEquals(5, input.readLong())
+                    assertEquals(5, input.readLong())
+                    assertEquals(5, input.readLong())
+                    assertEquals(if (memberIndex == 0) 1 else 0, input.readLong())
+                }
+                assertEquals(2, input.readInt())
+                assertEquals(0, input.readInt())
+                assertEquals(1, input.readInt())
+                assertEquals(1, input.readLong())
+                assertEquals(1, input.readInt())
+                assertEquals(0, input.readInt())
+                assertEquals(1, input.readLong())
                 assertEquals(-1, input.read())
             }
         } finally {

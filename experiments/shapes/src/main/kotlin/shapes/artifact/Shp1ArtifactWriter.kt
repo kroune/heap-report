@@ -9,11 +9,12 @@ import java.nio.file.Path
 fun ShapeAnalysisResult.writeArtifact(path: Path) = Shp1ArtifactWriter(path).write(this)
 
 /**
- * Writes the SHP1 shape table and its SCC2 member-graph section in big-endian
- * binary form. Unsigned shallow-size values are written as their raw 64 bits.
+ * Writes SHP1 with SCC3 member graphs and an FQG1 flattened quotient graph.
+ * Unsigned shallow-size values are written as their raw 64 bits.
  *
- * SCC2 member rows are WL quotient groups: label, member count, and the
- * group's internal connections (target group index, per-member multiplicity).
+ * SCC3 member rows are complete WL quotient groups with internal connections.
+ * FQG1 nodes add exact per-group aggregates; FQG1 edges connect ordinary flat
+ * node ids with absolute multiplicities, including both SCC endpoint groups.
  * Shape edge mode is 0=per collapsed instance, 1=per object, 2=absolute total.
  */
 class Shp1ArtifactWriter(private val path: Path) {
@@ -34,6 +35,7 @@ class Shp1ArtifactWriter(private val path: Path) {
             writeEdges(output, result)
             writeRootsHistogram(output, result)
             writeSccMembers(output, result, labelIndices)
+            writeFlattenedGraph(output, result)
             output.flush()
         }
     }
@@ -97,7 +99,7 @@ class Shp1ArtifactWriter(private val path: Path) {
         result: ShapeAnalysisResult,
         labelIndices: Map<String, Int>,
     ) {
-        output.writeBytes(SCC2_MAGIC)
+        output.writeBytes(SCC3_MAGIC)
         val describedShapes = result.entries.filter { it.members != null }
         output.writeInt(describedShapes.size)
         for (shape in describedShapes) {
@@ -117,8 +119,29 @@ class Shp1ArtifactWriter(private val path: Path) {
         }
     }
 
+    private fun writeFlattenedGraph(output: DataOutputStream, result: ShapeAnalysisResult) {
+        output.writeBytes(FQG1_MAGIC)
+        output.writeInt(result.flattenedNodes.size)
+        for (node in result.flattenedNodes) {
+            output.writeInt(node.shapeId)
+            output.writeInt(node.memberIndex)
+            output.writeLong(node.instanceCount)
+            output.writeLong(node.shallowTotal.toLong())
+            output.writeLong(node.shallowMin.toLong())
+            output.writeLong(node.shallowMax.toLong())
+            output.writeLong(node.rootCount)
+        }
+        output.writeInt(result.flattenedEdges.size)
+        for (edge in result.flattenedEdges) {
+            output.writeInt(edge.sourceNodeId)
+            output.writeInt(edge.targetNodeId)
+            output.writeLong(edge.multiplicity)
+        }
+    }
+
     private companion object {
         const val SHP1_MAGIC = "SHP1"
-        const val SCC2_MAGIC = "SCC2"
+        const val SCC3_MAGIC = "SCC3"
+        const val FQG1_MAGIC = "FQG1"
     }
 }

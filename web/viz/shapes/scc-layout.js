@@ -17,7 +17,7 @@ const HEADER_H = 24;
 function displayName(member) {
   const name = member.short || member.label || "?";
   const base = name.length > 26 ? name.slice(0, 25) + "…" : name;
-  const count = member.count || 1;
+  const count = member.objectCount ?? member.count ?? 1;
   return count > 1 ? `${base} ×${count.toLocaleString("en-US")}` : base;
 }
 

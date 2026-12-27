@@ -68,7 +68,8 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
   const g = canvas.getContext("2d");
   const W = () => canvas.clientWidth || 760;
   const H = () => canvas.clientHeight || 620;
-  const dbg = { gl: !!glr, drawnEdges: 0, labels: 0, k: 0, zm: null, frameMs: 0 };
+  const dbg = { gl: !!glr, drawnEdges: 0, labels: 0, k: 0, zm: null, frameMs: 0,
+    nodes: N.length, sccContainers: sccIds.length, complexityNodes: vm.nodeCount };
   canvas.__dbg = dbg;
 
   function cleanup() {

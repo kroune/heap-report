@@ -1,7 +1,18 @@
 /* Shared adapter for worker-computed node positions. Edges stay direct in the
  * existing renderer; placement engines only return node coordinates. */
 
-function directGeometry(a, b) {
+function directGeometry(a, b, cyclic) {
+  if (a === b) {
+    const x0 = a.x + a.hw, x1 = x0, y0 = a.y - 4, y1 = a.y + 4;
+    return { x0, y0, x1, y1, c1x: x0 + 24, c1y: a.y - 28,
+      c2x: x1 + 24, c2y: a.y + 28, mx: x0 + 18, my: a.y };
+  }
+  if (cyclic) {
+    const x0 = a.x + a.hw, y0 = a.y, x1 = b.x + b.hw, y1 = b.y;
+    const lane = Math.max(x0, x1) + 18;
+    return { x0, y0, x1, y1, c1x: lane, c1y: y0, c2x: lane, c2y: y1,
+      mx: (x0 + 3 * lane + 3 * lane + x1) / 8, my: (y0 + y1) / 2 };
+  }
   const x0 = a.x, y0 = a.y, x1 = b.x, y1 = b.y;
   return { x0, y0, x1, y1, c1x: x0, c1y: y0, c2x: x1, c2y: y1,
     mx: (x0 + x1) / 2, my: (y0 + y1) / 2 };
@@ -41,7 +52,7 @@ export function applyPositionLayout(base, positions, mode) {
     height = Math.max(height, node.y + node.hh + 30);
   }
   const edges = base.edges.map(edge => ({
-    ...edge, tree: false, cyc: false, ...directGeometry(nodes[edge.s], nodes[edge.t]),
+    ...edge, tree: false, ...directGeometry(nodes[edge.s], nodes[edge.t], edge.cyc),
   }));
 
   // Placement uses the cycle-broken DAG; cyclic edges are still rendered.
@@ -62,5 +73,6 @@ export function applyPositionLayout(base, positions, mode) {
     }
   }
   return { ...base, nodes, edges, width, height, layerCount,
-    cycleCount: 0, nonTreeEdgeCount: 0, overlapCount: countNodeOverlaps(nodes), layoutMode: mode };
+    cycleCount: edges.filter(edge => edge.cyc).length,
+    nonTreeEdgeCount: 0, overlapCount: countNodeOverlaps(nodes), layoutMode: mode };
 }

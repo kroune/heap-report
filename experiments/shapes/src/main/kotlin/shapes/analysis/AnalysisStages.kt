@@ -52,5 +52,8 @@ internal fun AnalysisGraph.collapse(
 internal fun AnalysisGraph.aggregate(
     components: StronglyConnectedComponents,
     shapes: CanonicalShapes,
+    relaxations: ObjectRelaxations,
     log: KLogger = logger,
-): ShapeAnalysisResult = log.phase("aggregate") { ShapeAggregator(this, components, shapes)() }
+): ShapeAnalysisResult = log.phase("aggregate") {
+    ShapeAggregator(this, components, shapes, relaxations)()
+}

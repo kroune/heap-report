@@ -16,6 +16,8 @@ internal class CanonicalShapes(
     val shapeOfComponent: IntArray,
     /** Internal shape ids of folded leaf classes, by leaf ordinal. */
     val leafShapeInternalIds: IntArray,
+    /** SCC quotient group + 1 by object id; zero denotes a non-SCC object. */
+    val memberGroupByObject: ComponentIntArray,
     val relaxationStats: ShapeRelaxationStats,
 )
 
@@ -178,7 +180,13 @@ internal class ShapeCollapser(
         } finally {
             cyclicCollapser.close()
         }
-        return CanonicalShapes(shapes, shapeOfComponent, leafShapeInternalIds, relaxationStats)
+        return CanonicalShapes(
+            shapes,
+            shapeOfComponent,
+            leafShapeInternalIds,
+            cyclicCollapser.memberGroupByObject,
+            relaxationStats,
+        )
     }
 
     private fun compareChildShapeIds(

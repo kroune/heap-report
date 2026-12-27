@@ -64,8 +64,9 @@ function ShapeSidePanel({ vm, selection, onOpen }: {
   }}>
     <Typography variant="subtitle2" color="secondary" className="class-name">{node.short} <span className="muted">#{selection.id}</span></Typography>
     <Typography variant="caption" color="text.secondary" className="class-name">{node.label}</Typography>
-    <Typography variant="caption" display="block" color="text.secondary" mt={1}>{node.kind}{node.sccRoleCount > 1
-      ? ` · SCC of ${node.sccRoleCount} role groups` : node.sccSize > 1 ? ` · SCC of ${node.sccSize} members` : ''}</Typography>
+    <Typography variant="caption" display="block" color="text.secondary" mt={1}>
+      {node.kind === 'scc' ? 'SCC container' : node.kind}
+    </Typography>
     <Metric label="objects" value={`${formatNumber(node.count)}${node.sccSize > 1 && !node.sccRoleCount
       ? ` = ${formatNumber(Math.round(node.count / node.sccSize))} instances × ${node.sccSize}` : ''}`} />
     <Metric label="shallow total" value={formatBytes(node.st)} />
@@ -74,10 +75,8 @@ function ShapeSidePanel({ vm, selection, onOpen }: {
     {node.internalEdges > 0 && <Metric label={node.edgesTotal ? 'internal references' : 'internal edges / instance'}
       value={formatNumber(node.internalEdges)} />}
     {node.kind === 'scc' && <Typography variant="caption" display="block" color="text.secondary" mt={1}>
-      {node.sccComplete ? `${formatNumber(node.members.length)} member groups covering ${formatNumber(node.sccSize)} members; all internal references are rendered.`
-        : node.members ? `Incomplete member graph: ${formatNumber(node.members.length)} groups covering ${formatNumber(node.memberTotal)} of ${formatNumber(node.sccSize)} members.`
-          : node.sccRoleCount ? 'Condensed role groups; member-level SCC graphs are not preserved.'
-            : 'This artifact has no SCC member graph; re-analyze to render it.'}
+      {node.sccComplete ? 'Complete internal graph is rendered; every internal node is included in the total node count.'
+        : 'This outdated artifact has no complete SCC graph; re-analyze with the current pipeline.'}
     </Typography>}
     {node.plain && <Button size="small" variant="contained" sx={{ mt: 1 }} onClick={() => onOpen(node.label)}>Open flow</Button>}
     <Typography variant="overline" display="block" color="text.secondary" mt={2}>Projected references — {formatNumber(totalReferences)}</Typography>
@@ -105,8 +104,7 @@ function ShapeSummary({ vm }: { vm: ViewModel }) {
   return <Box>
     <Typography variant="body2" color="text.secondary">{analysis?.extractionMode?.type || 'legacy heap'}{!analysis && ' — re-analyze to use the current pipeline'}</Typography>
     <Typography variant="body2" color="text.secondary" mt={1}>
-      {formatNumber(vm.layout.nodes.length)} visible nodes over {formatNumber(vm.reachable)} heap objects · {formatBytes(total)} shallow
-      {vm.layout.nodes.length !== vm.shapeCount ? ` · ${formatNumber(vm.shapeCount)} roles before SCC` : ''}
+      {formatNumber(vm.nodeCount)} nodes over {formatNumber(vm.reachable)} heap objects · {formatBytes(total)} shallow
       {` · ${vm.layout.layerCount} layers`}.
     </Typography>
     <Typography variant="body2" mt={2}>
@@ -115,7 +113,8 @@ function ShapeSummary({ vm }: { vm: ViewModel }) {
       {' '}Node size = {vm.metric === 'count' ? 'collapsed object count' : 'shallow total'}; edge width = projected reference count.
     </Typography>
     <Typography variant="body2" color="text.secondary" mt={1}>Click a shape for details. Double-click a plain class to open flow.
-      Zoom into SCC boxes for every stored member and internal connection. Sub-pixel detail becomes dots; nothing is removed.</Typography>
+      Every SCC member and internal connection is retained: DAG nests them in containers; Sugiyama/ELK lays them out as ordinary nodes.
+      Sub-pixel detail becomes dots; nothing is removed.</Typography>
     {analysis && (Number.isFinite(analysis.sourceEdges) || Number.isFinite(analysis.projectedEdges)) &&
       <Typography variant="body2" color="text.secondary" mt={2}>
         {Number.isFinite(analysis.sourceEdges) && <>Source refs: {formatNumber(analysis.sourceEdges)}</>}
@@ -126,7 +125,7 @@ function ShapeSummary({ vm }: { vm: ViewModel }) {
       Structural relaxation: {analysis.relaxation.file || 'rules'}@{analysis.relaxation.sha1 || '?'} · population and byte totals remain exact.
     </Typography>}
     {vm.layoutMode === 'sugiyama' && <Typography variant="body2" color="text.secondary" mt={1}>
-      Sugiyama: component-wise layered placement with optimal d3-dag decrossing for small components and bounded ELK Layered for larger components. Coordinates are computed in a Web Worker; every edge is retained.
+      Sugiyama: small acyclic components use optimal d3-dag decrossing; cyclic and larger components use optimized ELK Layered. SCC members are ordinary nodes, cyclic edges are retained, and coordinates are computed in a Web Worker.
     </Typography>}
     {analysis?.localVariant && <Typography variant="body2" color="text.secondary" mt={1}>
       {analysis.localVariant.id} · {analysis.localVariant.approximate ? 'approximate WL identity' : 'exact class/WL identity'};

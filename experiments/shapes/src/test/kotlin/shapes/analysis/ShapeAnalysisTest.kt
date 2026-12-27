@@ -159,6 +159,62 @@ class ShapeAnalysisTest {
     }
 
     @Test
+    fun `flattened graph preserves targets inside an SCC across merged source objects`() {
+        val graph = ObjectGraph.of(
+            classes = arrayOf(ClassName("A"), ClassName("B"), ClassName("C"), ClassName("C")),
+            shallow = ulongArrayOf(5U, 5U, 5U, 5U),
+            refs = arrayOf(intArrayOf(1), intArrayOf(0), intArrayOf(0), intArrayOf(1)),
+        )
+        val result = analyze(graph, intArrayOf(2, 3))
+        val source = result.entry("C")
+        val target = result.entry("scc[A,B]")
+        val sourceFlat = result.flattenedNodes.indexOfFirst {
+            it.shapeId == source.id && it.memberIndex == -1
+        }
+        val outgoing = result.flattenedEdges.filter { it.sourceNodeId == sourceFlat }
+        val targets = outgoing.associate { edge ->
+            val node = result.flattenedNodes[edge.targetNodeId]
+            target.members!![node.memberIndex].className.name to edge.multiplicity
+        }
+
+        assertEquals(mapOf("A" to 1L, "B" to 1L), targets)
+        val flatSource = result.flattenedNodes[sourceFlat]
+        assertEquals(2, flatSource.instanceCount)
+        assertEquals(10U, flatSource.shallowTotal)
+        assertEquals(2, flatSource.rootCount)
+    }
+
+    @Test
+    fun `flattened graph connects member groups between SCCs`() {
+        val graph = ObjectGraph.of(
+            classes = arrayOf(ClassName("A"), ClassName("B"), ClassName("X"), ClassName("Y")),
+            shallow = ULongArray(4) { 5U },
+            refs = arrayOf(
+                intArrayOf(1),
+                intArrayOf(0),
+                intArrayOf(3, 0),
+                intArrayOf(2, 1),
+            ),
+        )
+        val result = analyze(graph, intArrayOf(2))
+        val source = result.entry("scc[X,Y]")
+        val target = result.entry("scc[A,B]")
+
+        fun flatId(shape: ShapeEntry, className: String): Int {
+            val memberIndex = shape.members!!.indexOfFirst { it.className.name == className }
+            return result.flattenedNodes.indexOfFirst {
+                it.shapeId == shape.id && it.memberIndex == memberIndex
+            }
+        }
+        val x = flatId(source, "X")
+        val y = flatId(source, "Y")
+        val a = flatId(target, "A")
+        val b = flatId(target, "B")
+        assertTrue(result.flattenedEdges.any { it.sourceNodeId == x && it.targetNodeId == a })
+        assertTrue(result.flattenedEdges.any { it.sourceNodeId == y && it.targetNodeId == b })
+    }
+
+    @Test
     fun `self-loop objects merge via scc path`() {
         val graph = ObjectGraph.of(
             classes = arrayOf(ClassName("N"), ClassName("N")),

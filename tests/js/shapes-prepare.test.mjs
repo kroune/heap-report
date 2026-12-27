@@ -2,6 +2,50 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { prepare, shapesViewModel } from "../../web/viz/shapes/prepare.js";
 
+function addFlatGraph(data) {
+  const nodes = [], offsets = new Map(), edges = new Map();
+  for (const shape of data.shapes) {
+    offsets.set(shape.id, nodes.length);
+    const instances = Math.max(1, Math.floor(shape.count / shape.sccSize));
+    if (shape.kind === "scc") {
+      shape.members.forEach((member, memberIndex) => nodes.push({
+        shapeId: shape.id, memberIndex,
+        count: (member.count || 1) * instances,
+        shallowTotal: memberIndex === 0 ? shape.shallowTotal : 0,
+        shallowMin: memberIndex === 0 ? shape.shallowMin : 0,
+        shallowMax: memberIndex === 0 ? shape.shallowMax : 0,
+        roots: memberIndex === 0 ? shape.roots : 0,
+      }));
+    } else {
+      nodes.push({ shapeId: shape.id, memberIndex: -1, count: shape.count,
+        shallowTotal: shape.shallowTotal, shallowMin: shape.shallowMin,
+        shallowMax: shape.shallowMax, roots: shape.roots });
+    }
+  }
+  const add = (source, target, mult) => {
+    const key = `${source},${target}`;
+    edges.set(key, (edges.get(key) || 0) + mult);
+  };
+  for (const [sourceId, targetId, mult] of data.edges || []) {
+    const source = data.shapes[sourceId];
+    const total = source.edgesTotal ? mult : source.edgesPerMember ? mult * source.count :
+      mult * Math.max(1, Math.floor(source.count / source.sccSize));
+    add(offsets.get(sourceId), offsets.get(targetId), total);
+  }
+  for (const shape of data.shapes) if (shape.kind === "scc") {
+    const instances = Math.max(1, Math.floor(shape.count / shape.sccSize));
+    shape.members.forEach((member, sourceMember) => {
+      for (const [targetMember, mult] of member.internal || []) {
+        add(offsets.get(shape.id) + sourceMember, offsets.get(shape.id) + targetMember,
+          mult * (member.count || 1) * instances);
+      }
+    });
+  }
+  data.flattenedNodes = nodes;
+  data.flattenedEdges = [...edges].map(([key, mult]) => [...key.split(",").map(Number), mult]);
+  return data;
+}
+
 function payload() {
   return {
     shapes: [{ id: 0, label: "org.example.Widget", kind: "leaf", count: 2,
@@ -44,7 +88,7 @@ test("single-node payload tolerates omitted optional collections", async () => {
   } }, "dump");
   assert.deepEqual(call, ["dump"]);
   assert.equal(vm.notAnalyzed, undefined);
-  assert.equal(vm.shapeCount, 1);
+  assert.equal(vm.nodeCount, 1);
   assert.equal(vm.metric, "shallow");
   assert.equal(vm.layoutMode, "dag");
   assert.equal(vm.layout.layoutMode, "dag");
@@ -64,13 +108,16 @@ test("SCC condensation restores a shallow DAG and exact outgoing totals", () => 
       sccSize: 1, internalEdges: 0, edgesPerMember: false, edgesTotal: true });
   data.edges = [[0, 1, 2], [1, 0, 3], [1, 2, 4]];
   const vm = shapesViewModel(data, "d");
-  assert.equal(vm.shapeCount, 3);
+  assert.equal(vm.nodeCount, 3);
   assert.equal(vm.layout.nodes.length, 2);
   assert.equal(vm.layout.layerCount, 2);
   const scc = vm.layout.nodes.find(node => node.kind === "scc");
   assert.equal(scc.count, 5); assert.equal(scc.st, 160); assert.equal(scc.sccSize, 2);
   assert.equal(scc.sccRoleCount, 2);
   assert.equal(scc.edgesTotal, true);
+  assert.equal(scc.sccComplete, true);
+  assert.equal(scc.scc.members.length, 2);
+  assert.equal(scc.scc.edges.length, 2);
   const outgoing = vm.layout.edges.find(edge => edge.s === 1 && edge.t === 0);
   assert.equal(outgoing.total, 4);
 });
@@ -84,26 +131,6 @@ test("condensation retains singleton self-references with exact totals", () => {
   assert.equal(vm.layout.edges[0].t, 0);
   assert.equal(vm.layout.edges[0].total, 6);
   assert.equal(vm.layout.cycleCount, 1);
-});
-
-test("package aggregation preserves exact object, byte and edge totals", () => {
-  const data = payload();
-  data.shapes.push(
-    { id: 1, label: "org.example.Other", kind: "node", count: 3,
-      shallowTotal: 96, shallowMin: 16, shallowMax: 64, roots: 2,
-      sccSize: 1, internalEdges: 0, edgesPerMember: false, edgesTotal: true },
-    { id: 2, label: "net.other.A", kind: "node", count: 1,
-      shallowTotal: 10, shallowMin: 10, shallowMax: 10, roots: 0,
-      sccSize: 1, internalEdges: 0, edgesPerMember: false, edgesTotal: true });
-  data.edges = [[0, 1, 4], [0, 2, 5], [1, 2, 2]];
-  const vm = shapesViewModel(data, "d", { granularity: "packages2" });
-  assert.equal(vm.shapeCount, 3);
-  assert.equal(vm.layout.nodes.length, 2);
-  const group = vm.layout.nodes.find(node => node.label === "org.example");
-  assert.equal(group.count, 5); assert.equal(group.st, 160); assert.equal(group.roots, 2);
-  assert.equal(group.plain, false, "package groups must not open a class-flow view");
-  assert.deepEqual(vm.layout.edges.map(edge => [edge.s, edge.t, edge.total]).sort((a, b) =>
-    a[0] - b[0] || a[1] - b[1]), [[1, 0, 12], [1, 1, 8]]);
 });
 
 test("artifact analysis metadata is preserved", () => {
@@ -120,17 +147,11 @@ test("DAG layout reaches the pure view model", () => {
   assert.equal(vm.layout.layoutMode, "dag");
 });
 
-test("view-model mapping preserves SCC full labels and compact canvas labels", () => {
+test("outdated SCC payloads without a flattened graph fail clearly", () => {
   const data = payload();
   data.shapes[0] = { ...data.shapes[0], kind: "scc",
     label: "scc[org.example.A,org.example.B]", sccSize: 2, edgesPerMember: false };
-  const before = structuredClone(data);
-  const vm = shapesViewModel(data, "d");
-  assert.deepEqual(data, before);
-  assert.equal(vm.nodes[0].label, "scc[org.example.A,org.example.B]");
-  assert.equal(vm.nodes[0].short, "scc[A +1]");
-  assert.equal(vm.nodes[0].plain, false);
-  assert.equal(vm.nodes[0].sccComplete, false, "legacy SCCs have no member graph");
+  assert.throws(() => shapesViewModel(data, "d"), /no flattened SCC graph/);
 });
 
 test("SCC member graphs retain labels, colors and exact internal connections", () => {
@@ -142,14 +163,21 @@ test("SCC member graphs retain labels, colors and exact internal connections", (
       { label: "org.example.A", internal: [[1, 2]] },
       { label: "org.example.B", internal: [[0, 1]] },
     ] };
+  addFlatGraph(data);
   const before = structuredClone(data);
   const vm = shapesViewModel(data, "d");
   assert.deepEqual(data, before);
+  assert.equal(vm.nodes[0].label, "SCC");
+  assert.equal(vm.nodes[0].short, "SCC");
   assert.equal(vm.nodes[0].sccComplete, true);
   assert.deepEqual(vm.nodes[0].members.map(m => m.short), ["A", "B"]);
   assert.deepEqual(vm.nodes[0].members[0].internal, [[1, 2]]);
   assert.equal(vm.layout.nodes[0].scc.edges.length, 2);
   assert.equal(vm.layout.nodes[0].scc.edges[0].mult, 2);
+  assert.equal(vm.nodeCount, 2, "SCC contents count as ordinary nodes");
+  assert.equal(vm.flatLayout.nodes.length, 2);
+  assert.ok(vm.flatLayout.nodes.every(node => !node.scc));
+  assert.deepEqual(vm.flatLayout.edges.map(edge => [edge.s, edge.t, edge.total]), [[0, 1, 2], [1, 0, 1]]);
 });
 
 test("quotient groups: counts flow through and completeness covers members", () => {
@@ -161,15 +189,14 @@ test("quotient groups: counts flow through and completeness covers members", () 
       { label: "org.example.N", count: 3, internal: [[0, 1]] },
       { label: "org.example.B", internal: [[0, 1]] },
     ] };
+  addFlatGraph(data);
   const vm = shapesViewModel(data, "d");
   assert.deepEqual(vm.nodes[0].members.map(m => m.count), [3, 1]);
   assert.equal(vm.nodes[0].memberTotal, 4);
   assert.equal(vm.nodes[0].sccComplete, true);
 
-  // A payload whose groups cover fewer members than sccSize is not complete,
-  // whatever the flag claims.
+  // Incomplete groups are rejected rather than rendered as an opaque SCC.
   data.shapes[0].members[0].count = 2;
-  const partial = shapesViewModel(data, "d");
-  assert.equal(partial.nodes[0].memberTotal, 3);
-  assert.equal(partial.nodes[0].sccComplete, false);
+  addFlatGraph(data);
+  assert.throws(() => shapesViewModel(data, "d"), /no complete member graph/);
 });

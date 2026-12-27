@@ -30,6 +30,9 @@ export function computeShapesLayout(nodesIn = [], edgesIn = [], metric = "shallo
   N.forEach((nd, u) => {
     nd.rad = Math.max(R_MIN, Math.min(R_MAX, R_MIN + (R_MAX - R_MIN) * Math.sqrt(mvals[u] / mmax)));
     nd.hw = nd.rad; nd.hh = nd.rad;
+    if (nd.kind === "scc" && !nd.sccComplete) {
+      throw new Error(`SCC ${nd.id} has no complete member graph; re-analyze with the current pipeline.`);
+    }
     if (nd.sccComplete) {
       nd.scc = computeSccLayout(nd.members);
       nd.hw = nd.scc.width / 2; nd.hh = nd.scc.height / 2;

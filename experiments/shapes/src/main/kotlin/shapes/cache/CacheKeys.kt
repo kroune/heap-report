@@ -13,7 +13,7 @@ import java.security.MessageDigest
 internal object CacheKeys {
     private const val GRAPH_VERSION = 1
     private const val SCC_VERSION = 1
-    private const val ANALYSIS_VERSION = 1
+    private const val ANALYSIS_VERSION = 2
 
     fun file(path: Path): String {
         val digest = MessageDigest.getInstance("SHA-256")

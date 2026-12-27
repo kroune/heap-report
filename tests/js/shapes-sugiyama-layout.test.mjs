@@ -108,28 +108,59 @@ test("larger components use downward ELK placement without overlaps", async () =
   assertSeparated(placed);
 });
 
-test("cyclic class quotients use cycle-broken placement but retain every edge", async () => {
-  const { base, placed } = await layout([0, 1, 2].map(node),
+test("cyclic quotients use ELK directly and retain every edge", async () => {
+  const { base, result, placed } = await layout([0, 1, 2].map(node),
     [[0, 1, 2], [1, 0, 3], [1, 2, 4], [2, 2, 5]]);
   assert.ok(base.edges.some(edge => edge.cyc));
+  assert.equal(result.cyclicComponentCount, 1);
   assert.equal(placed.edges.length, 4);
   assert.equal(placed.edges.reduce((sum, edge) => sum + edge.total, 0), 14);
   assertSeparated(placed);
 });
 
-test("long-edge dummy explosions use DAG fallback and retain every edge", async () => {
-  const size = 360;
+test("deep cyclic components stay iterative through ELK", async () => {
+  const size = 20000;
   const nodes = Array.from({ length: size }, (_, id) => node(id));
-  const edges = [];
-  for (let source = 0; source < size; source++) {
-    for (let target = source + 1; target < size; target++) edges.push([source, target, 1]);
-  }
+  const edges = Array.from({ length: size }, (_, id) => [id, (id + 1) % size, 1]);
   const { result, placed } = await layout(nodes, edges);
-  assert.equal(result.fallbackComponentCount, 1);
+  assert.equal(result.cyclicComponentCount, 1);
+  assert.equal(result.positions.length, size);
+  assert.ok(result.positions.every(position => Number.isFinite(position.x) && Number.isFinite(position.y)));
+  assert.equal(placed.edges.length, size);
+  assert.equal(placed.overlapCount, 0);
+});
+
+test("long-edge components use ELK and retain every edge", async () => {
+  const size = 60;
+  const nodes = Array.from({ length: size }, (_, id) => node(id));
+  const edges = Array.from({ length: size - 1 }, (_, id) => [id, id + 1, 1]);
+  for (let source = 0; source + 2 < size; source++) edges.push([source, source + 2, 1]);
+  const { result, placed } = await layout(nodes, edges);
+  assert.equal(result.optimalComponentCount, 0);
   assert.equal(result.positions.length, size);
   assert.equal(placed.edges.length, edges.length);
   assert.ok(result.positions.every(position => Number.isFinite(position.x) && Number.isFinite(position.y)));
   assertSeparated(placed);
+});
+
+test("pathological medium component uses bounded ELK instead of exponential ILP", async () => {
+  const input = JSON.parse(readFileSync(new URL("./fixtures/sugiyama-ilp-pathological.json", import.meta.url)));
+  const started = Date.now();
+  const result = await computeSugiyamaLayout(input);
+  assert.ok(Date.now() - started < 5000, "medium component took an unbounded ILP path");
+  assert.equal(result.componentCount, 1);
+  assert.equal(result.optimalComponentCount, 0);
+  assert.equal(result.positions.length, input.nodes.length);
+  const nodes = new Map(input.nodes.map(node => [node.id, node]));
+  for (const position of result.positions) assert.ok(Number.isFinite(position.x) && Number.isFinite(position.y));
+  for (let i = 0; i < result.positions.length; i++) {
+    const a = result.positions[i], an = nodes.get(a.id);
+    for (let j = i + 1; j < result.positions.length; j++) {
+      const b = result.positions[j], bn = nodes.get(b.id);
+      assert.ok(Math.abs(a.x - b.x) >= an.hw + bn.hw || Math.abs(a.y - b.y) >= an.hh + bn.hh,
+        `nodes ${a.id} and ${b.id} overlap`);
+    }
+  }
 });
 
 test("empty input and graphs beyond the old total-node guard are supported", async () => {

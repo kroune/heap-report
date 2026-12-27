@@ -12,12 +12,6 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** Class cap for the artifact payload of lazy shapes too large to list fully. */
-private const val SUMMARY_CLASS_LIMIT = 50
-
-/** Lazy shapes up to this many members keep a full per-member payload. */
-private const val FULL_PAYLOAD_MEMBER_CAP = 1 shl 20
-
 /**
  * Signature-colliding components are adjudicated by WL refinement up to this
  * size; larger pairs stay distinct shapes (conservative split, logged).
@@ -53,6 +47,16 @@ internal class CyclicShapeCollapser(
     // ------------------------------------------------------------------
     // Shared helpers
     // ------------------------------------------------------------------
+
+    /** SCC quotient group + 1 by object id; zero denotes a non-SCC object. */
+    internal val memberGroupByObject = ComponentIntArray(graph.size)
+
+    private fun rememberMemberGroups(memberIds: IntArray, groupByMemberIndex: IntArray) {
+        require(memberIds.size == groupByMemberIndex.size)
+        for (memberIndex in memberIds.indices) {
+            memberGroupByObject[memberIds[memberIndex]] = groupByMemberIndex[memberIndex] + 1
+        }
+    }
 
     /** Shape id of an external target: a folded leaf class or a collapsed component. */
     private fun childShapeIdOf(targetId: Int, targetComponent: Int = -1): Int = if (targetId < 0) {
@@ -90,6 +94,7 @@ internal class CyclicShapeCollapser(
 
     fun collapse(memberIds: IntArray): CyclicShape {
         val form = buildCanonicalForm(memberIds, relaxationStats)
+        rememberMemberGroups(memberIds, form.groupByMemberIndex)
         return internedShapes.getOrPut(SccStructuralKey(form.groups)) {
             createCanonicalShape(form)
         }
@@ -100,6 +105,12 @@ internal class CyclicShapeCollapser(
         val groups: List<SccMemberGroup>,
         val setChildren: Boolean,
         val uniformExternalEdges: Boolean,
+        /** Canonical group index by original component-member ordinal. */
+        val groupByMemberIndex: IntArray,
+    )
+
+    private class CanonicalComponent(
+        val form: CanonicalForm,
     )
 
     /**
@@ -199,6 +210,7 @@ internal class CyclicShapeCollapser(
             groups,
             setChildren,
             uniformExternalEdges,
+            colorRanks,
         )
     }
 
@@ -339,6 +351,8 @@ internal class CyclicShapeCollapser(
         /** Exact WL identity, computed on first WL fallback and then reused. */
         var canonicalDigest: ShapeDigest?,
         var orderedComponent: OrderedComponent?,
+        /** Presentation quotient groups in the component's stored member order. */
+        val presentationGroups: IntArray,
     )
 
     private val lazyBuckets = HashMap<LazySignature, MutableList<LazyEntry>>()
@@ -419,7 +433,8 @@ internal class CyclicShapeCollapser(
      * Collapses a large component without materializing per-member state
      * unless two components genuinely need to be told apart: a unique
      * [LazySignature] — the common case, including the mega-SCC — interns the
-     * shape with no WL refinement at all. On collision, exact comparisons in
+     * identity with no WL adjudication. Every new shape still receives a full
+     * presentation quotient for export. On collision, exact comparisons in
      * stored member order resolve duplicates without WL; every remaining
      * candidate falls back to exact WL canonical forms. Independent canonical
      * forms are computed in parallel and adjudicated in stable bucket order.
@@ -433,6 +448,7 @@ internal class CyclicShapeCollapser(
         val bucket = lazyBuckets.getOrPut(summary.signature()) { mutableListOf() }
         var canonicalDigest: ShapeDigest? = null
         var currentOrdered: OrderedComponent? = null
+        var currentPresentation: CanonicalComponent? = null
         if (bucket.isNotEmpty()) {
             val ordered = orderedComponentOf(componentId, memberCount)
             currentOrdered = ordered
@@ -441,6 +457,7 @@ internal class CyclicShapeCollapser(
                     ?: orderedComponentOf(entry.componentId, memberCount)
                         .also { entry.orderedComponent = it }
                 if (sameOrderedComponent(ordered, representative)) {
+                    rememberMemberGroups(ordered.memberIds, entry.presentationGroups)
                     orderedHits++
                     if (orderedHits == 1L || orderedHits % 1024L == 0L) {
                         progress.info {
@@ -490,7 +507,10 @@ internal class CyclicShapeCollapser(
                             entry.orderedComponent?.memberIds,
                         )
                     }
-                    if (entry.canonicalDigest == canonicalDigest) return entry.shape
+                    if (entry.canonicalDigest == canonicalDigest) {
+                        currentPresentation = presentationForm(componentId, memberCount, ordered.memberIds)
+                        return entry.shape
+                    }
                 }
             } else {
                 progress.warn {
@@ -500,9 +520,17 @@ internal class CyclicShapeCollapser(
             }
         }
 
-        val shape = createLazyShape(componentId, summary, bucketOrdinal = bucket.size, progress)
+        val presentation = currentPresentation
+            ?: presentationForm(componentId, memberCount, currentOrdered?.memberIds)
+        val shape = createLazyShape(summary, bucketOrdinal = bucket.size, presentation)
         bucket.add(
-            LazyEntry(shape, componentId, canonicalDigest, currentOrdered),
+            LazyEntry(
+                shape,
+                componentId,
+                canonicalDigest,
+                currentOrdered,
+                presentation.form.groupByMemberIndex,
+            ),
         )
         return shape
     }
@@ -764,29 +792,23 @@ internal class CyclicShapeCollapser(
         return computeSccDigest(form.groups)
     }
 
-    /**
-     * WL quotient payload for a lazy shape. The refinement runs to the
-     * fixpoint — incremental refinement makes the cost independent of the
-     * round count — so the partition is always equitable and the group
-     * profiles exact. Counts stay real even under set semantics: the lazy
-     * identity is the signature, which conceals nothing, so the payload must
-     * not either.
-     */
-    private fun quotientMemberPayload(
+    /** Full presentation quotient, including every member regardless of size. */
+    private fun presentationForm(
         componentId: Int,
         memberCount: Int,
-    ): List<CanonicalSccMember> {
-        val memberIds = memberIdsOf(componentId, memberCount)
+        memberIds: IntArray? = null,
+    ): CanonicalComponent {
+        val resolvedMemberIds = memberIds ?: memberIdsOf(componentId, memberCount)
         // Throwaway stats: the streaming signature pass already accounted them.
-        val form = buildCanonicalForm(memberIds, ShapeRelaxationStats(), identity = false)
-        return memberPayloadOf(form)
+        val form = buildCanonicalForm(resolvedMemberIds, ShapeRelaxationStats(), identity = false)
+        rememberMemberGroups(resolvedMemberIds, form.groupByMemberIndex)
+        return CanonicalComponent(form)
     }
 
     private fun createLazyShape(
-        componentId: Int,
         summary: ComponentSummary,
         bucketOrdinal: Int,
-        progress: KLogger,
+        presentation: CanonicalComponent,
     ): CyclicShape {
         val totalEdges = buildList {
             for (childShapeId in summary.externalTotals.indices) {
@@ -818,29 +840,7 @@ internal class CyclicShapeCollapser(
             writeInt(bucketOrdinal)
         }
 
-        val memberPayload = if (summary.memberCount <= FULL_PAYLOAD_MEMBER_CAP) {
-            val startedAt = System.nanoTime()
-            val quotient = quotientMemberPayload(componentId, summary.memberCount)
-            progress.info {
-                "scc-quotient: ${summary.memberCount} members collapsed to " +
-                    "${quotient.size} groups in ${(System.nanoTime() - startedAt) / 1_000_000} ms"
-            }
-            quotient
-        } else {
-            sortedClassIndices
-                .sortedByDescending { summary.classHistogram[it] }
-                .take(SUMMARY_CLASS_LIMIT)
-                .map { classIndex ->
-                    val instanceCount = summary.classHistogram[classIndex]
-                    CanonicalSccMember(
-                        graph.classNames[classIndex],
-                        memberCount = instanceCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                        internalReferenceCount = 0,
-                        internalConnections = emptyList(),
-                        externalEdges = emptyList(),
-                    )
-                }
-        }
+        val memberPayload = memberPayloadOf(presentation.form)
 
         return LazySccShape(
             internalId = shapes.size,

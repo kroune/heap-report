@@ -55,10 +55,8 @@ internal open class CyclicShape(
 }
 
 /**
- * Large SCC interned by invariant signature (lazy WL): [members] holds either
- * the full member payload in presentational order or, above the payload cap,
- * only the most-frequent classes; aggregate edge totals replace per-member
- * edges either way.
+ * Large SCC interned by invariant signature (lazy WL): [members] holds the
+ * complete WL quotient in presentational order, regardless of component size.
  */
 internal class LazySccShape(
     internalId: Int,

@@ -1,6 +1,70 @@
 /* @ts-self-types="./org_eclipse_elk_wasm.d.ts" */
 
 /**
+ * @returns {string}
+ */
+export function compact_allocator_stats() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.compact_allocator_stats();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * @returns {string}
+ */
+export function compact_phase_metrics() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.compact_phase_metrics();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * @returns {string}
+ */
+export function compact_phase_times() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.compact_phase_times();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * @returns {string}
+ */
+export function compact_work_times() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.compact_work_times();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * Ensure the reusable input scratch buffer has at least `min_cap` bytes and return its
  * byte offset in WASM linear memory.
  *
@@ -43,7 +107,7 @@ export function known_layout_algorithms() {
         deferred2_1 = len1;
         return getStringFromWasm0(ptr1, len1);
     } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        wasm.__wbindgen_free_command_export(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -66,7 +130,7 @@ export function known_layout_categories() {
         deferred2_1 = len1;
         return getStringFromWasm0(ptr1, len1);
     } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        wasm.__wbindgen_free_command_export(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -89,7 +153,7 @@ export function known_layout_options() {
         deferred2_1 = len1;
         return getStringFromWasm0(ptr1, len1);
     } finally {
-        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        wasm.__wbindgen_free_command_export(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -123,9 +187,9 @@ export function layout_json(graph_json, options_json) {
     let deferred4_0;
     let deferred4_1;
     try {
-        const ptr0 = passStringToWasm0(graph_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const ptr0 = passStringToWasm0(graph_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
         const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const ptr1 = passStringToWasm0(options_json, wasm.__wbindgen_malloc_command_export, wasm.__wbindgen_realloc_command_export);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.layout_json(ptr0, len0, ptr1, len1);
         var ptr3 = ret[0];
@@ -138,7 +202,7 @@ export function layout_json(graph_json, options_json) {
         deferred4_1 = len3;
         return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        wasm.__wbindgen_free_command_export(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -153,9 +217,9 @@ export function layout_json_bytes(graph_utf8, options_utf8) {
     let deferred4_0;
     let deferred4_1;
     try {
-        const ptr0 = passArray8ToWasm0(graph_utf8, wasm.__wbindgen_malloc);
+        const ptr0 = passArray8ToWasm0(graph_utf8, wasm.__wbindgen_malloc_command_export);
         const len0 = WASM_VECTOR_LEN;
-        const ptr1 = passArray8ToWasm0(options_utf8, wasm.__wbindgen_malloc);
+        const ptr1 = passArray8ToWasm0(options_utf8, wasm.__wbindgen_malloc_command_export);
         const len1 = WASM_VECTOR_LEN;
         const ret = wasm.layout_json_bytes(ptr0, len0, ptr1, len1);
         var ptr3 = ret[0];
@@ -168,7 +232,7 @@ export function layout_json_bytes(graph_utf8, options_utf8) {
         deferred4_1 = len3;
         return getStringFromWasm0(ptr3, len3);
     } finally {
-        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        wasm.__wbindgen_free_command_export(deferred4_0, deferred4_1, 1);
     }
 }
 
@@ -187,6 +251,37 @@ export function layout_json_io(graph_len, options_len) {
         throw takeFromExternrefTable0(ret[1]);
     }
     return ret[0] >>> 0;
+}
+
+/**
+ * Run the same layout as `layout_json_io`, but return only `{id, x, y}` for each root child.
+ * This avoids transferring and parsing a large graph when the renderer draws edges directly.
+ * @param {number} graph_len
+ * @param {number} options_len
+ * @returns {number}
+ */
+export function layout_positions_json_io(graph_len, options_len) {
+    const ret = wasm.layout_positions_json_io(graph_len, options_len);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return ret[0] >>> 0;
+}
+
+/**
+ * @returns {string}
+ */
+export function mimalloc_stats() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.mimalloc_stats();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+    }
 }
 
 /**
@@ -225,6 +320,13 @@ function __wbg_get_imports() {
         },
         __wbg___wbindgen_memory_f1258f0b3cab52b2: function() {
             const ret = wasm.memory;
+            return ret;
+        },
+        __wbg___wbindgen_throw_39bc967c0e5a9b58: function(arg0, arg1) {
+            throw new Error(getStringFromWasm0(arg0, arg1));
+        },
+        __wbg_now_63dbc0a6919f29ad: function() {
+            const ret = Date.now();
             return ret;
         },
         __wbindgen_init_externref_table: function() {
@@ -302,7 +404,7 @@ function passStringToWasm0(arg, malloc, realloc) {
 
 function takeFromExternrefTable0(idx) {
     const value = wasm.__wbindgen_externrefs.get(idx);
-    wasm.__externref_table_dealloc(idx);
+    wasm.__externref_table_dealloc_command_export(idx);
     return value;
 }
 

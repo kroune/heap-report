@@ -5,14 +5,13 @@
 
 import { catOf, shortClass } from "../common.js";
 import { computeShapesLayout } from "./layout.js";
-import { aggregateShapes } from "./granularity.js";
 import { condenseShapes } from "./condense.js";
+import { flattenShapes } from "./flatten.js";
 
 function baseModel(dumpId, params) {
   return {
     kind: "shapes", dumpId,
     layoutMode: params.layoutMode || "dag",
-    granularity: params.granularity || "roles",
   };
 }
 
@@ -21,26 +20,23 @@ export function shapesViewModel(p, dumpId, params = {}) {
     return { ...baseModel(dumpId, params), notAnalyzed: true };
 
   const condensed = condenseShapes(p);
-  const graph = params.granularity === "packages2" ? aggregateShapes(condensed, 2) : condensed;
-  const nodes = graph.shapes.map(s => {
+  const mapShape = s => {
     const plain = s.kind === "leaf" || s.kind === "node";
     // Members are WL quotient groups: count structurally identical members
     // share one box; internal connections carry per-member multiplicities.
     const members = Array.isArray(s.members) ? s.members.map(m => ({
       label: m.label, short: shortClass(m.label), cat: catOf(m.label),
       count: m.count || 1,
+      objectCount: m.objectCount,
       internal: m.internal || [],
     })) : null;
     const memberTotal = members ? members.reduce((a, m) => a + m.count, 0) : 0;
-    // SCC labels are the full member list; the full list stays in the detail.
-    let short = s.kind === "group" ? s.label : plain ? shortClass(s.label) : s.label;
-    if (!plain) {
-      const inner = s.label.replace(/^scc!?\[|\]$/g, "").split(",");
-      short = `${s.kind === "scc" ? "scc" : "scc!"}[${shortClass(inner[0])}${inner.length > 1 ? ` +${inner.length - 1}` : ""}]`;
-    }
+    const label = s.kind === "scc" || s.kind === "scc!" ? "SCC" : s.label;
+    const short = s.kind === "scc" || s.kind === "scc!" ? "SCC" :
+      s.kind === "group" ? label : plain ? shortClass(label) : label;
     return {
       id: s.id,
-      label: s.label,
+      label,
       short,
       plain,
       kind: s.kind,
@@ -55,20 +51,29 @@ export function shapesViewModel(p, dumpId, params = {}) {
       internalEdges: s.internalEdges,
       edgesPerMember: s.edgesPerMember,
       edgesTotal: s.edgesTotal === true,
-      cat: catOf(s.label),
+      cat: catOf(label),
     };
-  });
+  };
+  const nodes = condensed.shapes.map(mapShape);
   const metric = params.metric || "shallow";
-  const layout = computeShapesLayout(nodes, graph.edges || [], metric);
+  const flattened = flattenShapes(p, mapShape);
+  const flatLayout = computeShapesLayout(flattened.nodes, flattened.edges, metric);
+  const layout = computeShapesLayout(nodes, condensed.edges || [], metric);
+  const nodeCount = layout.nodes.reduce((sum, node) => sum + (node.scc?.members.length || 1), 0);
+  if (nodeCount !== flatLayout.nodes.length) {
+    throw new Error(`DAG/flat node-count mismatch: ${nodeCount} != ${flatLayout.nodes.length}`);
+  }
   const analysis = p.analysis || null;
 
   return {
     ...baseModel(dumpId, params),
     metric,
     reachable: p.reachableCount ?? 0,
-    shapeCount: p.shapes.length,
     analysis,
-    nodes, layout,
+    nodes: layout.nodes,
+    layout,
+    flatLayout,
+    nodeCount,
   };
 }
 

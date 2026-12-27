@@ -7,13 +7,13 @@ export function defaultSide(vm, ctx) {
   const analysis = vm.analysis;
   const extractionMode = analysis ? analysis.extractionMode.type : "legacy heap";
   return `<div class="gdim">${ctx.esc(extractionMode)}${analysis ? "" : " — re-analyze to use the new pipeline"}</div>` +
-    `<div class="gdim">${vm.shapeCount} shapes over ${ctx.esc(ctx.fmtN(vm.reachable))} ` +
+    `<div class="gdim">${vm.nodeCount} nodes over ${ctx.esc(ctx.fmtN(vm.reachable))} ` +
     `heap objects · ${ctx.esc(ctx.fmtB(total))} shallow · ${vm.layout.layerCount} layers.</div>` +
     `<div class="fnote">Exact: every non-class heap object collapsed by structure — no sampling. ` +
     `Plain node size = ${vm.metric === "count" ? "collapsed object count" : "shallow total"}; ` +
     `SCC boxes fit their member graph; edge width = projected reference count. ` +
-    `Zoom into an SCC to see its member groups (×n = structurally identical members) ` +
-    `and internal connections. Click a shape for details, double-click a plain class to open its flow. ` +
+    `Every SCC member and internal connection is retained: DAG nests them in containers; ` +
+    `cyclic layouts make them ordinary nodes. Click a shape for details, double-click a plain class to open its flow. ` +
     `Sub-pixel detail is shown as dots until you zoom in — nothing is removed.</div>` +
     (analysis ? `<div class="gdim">Source refs in heap: ${ctx.esc(ctx.fmtN(analysis.sourceEdges))}; ` +
       `projected refs: ${ctx.esc(ctx.fmtN(analysis.projectedEdges))}.</div>` : "") +
@@ -32,16 +32,10 @@ export function nodeDetailHead(u, vm, ctx) {
                scc: "merged SCC — collapsed cycle" }[nd.kind] || nd.kind;
   const mrow = (k, v) => `<div class="gmrow"><span>${k}</span><span class="v">${v}</span></div>`;
   const sccNote = nd.kind !== "scc" ? "" :
-    nd.sccComplete ? `<div class="gdim gmeta">${ctx.fmtN(nd.members.length)} member groups ` +
-      `covering ${ctx.fmtN(nd.sccSize)} members and ${ctx.fmtN(nd.internalEdges)} internal ` +
-      `references are rendered inside the SCC box.</div>` :
-    nd.members ? `<div class="gdim gmeta">This oversized SCC has an incomplete member graph ` +
-      `(${ctx.fmtN(nd.members.length)} groups covering ${ctx.fmtN(nd.memberTotal)} of ` +
-      `${ctx.fmtN(nd.sccSize)} members), so it cannot be rendered safely.</div>` :
-    nd.sccRoleCount ? `<div class="gdim gmeta">Condensed role groups; member-level SCC graphs ` +
-      `are not preserved.</div>` :
-    `<div class="gdim gmeta">This artifact has no SCC member graph. Re-analyze to render ` +
-      `member groups and internal connections.</div>`;
+    nd.sccComplete ? `<div class="gdim gmeta">The complete internal graph is rendered; ` +
+      `every internal node is included in the total node count.</div>` :
+    `<div class="gdim gmeta">This outdated artifact has no complete SCC graph. ` +
+      `Re-analyze with the current pipeline.</div>`;
   return `<h5 title="${ctx.esc(nd.label)}">${ctx.esc(nd.short)} <span class="gdim">#${u}</span></h5>` +
     `<div class="gfull">${ctx.esc(nd.label)}</div>` +
     `<div class="gdim gmeta">${ctx.esc(kb)}</div>` +

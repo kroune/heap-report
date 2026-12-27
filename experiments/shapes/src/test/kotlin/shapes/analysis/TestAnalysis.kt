@@ -22,6 +22,6 @@ internal fun AnalysisGraph.analyzeShapes(
     val components = findComponents()
     val relaxations = relax(components, rules)
     val shapes = collapse(components, relaxations)
-    val result = aggregate(components, shapes)
+    val result = aggregate(components, shapes, relaxations)
     return Analysis(this, components, relaxations, shapes, result)
 }
