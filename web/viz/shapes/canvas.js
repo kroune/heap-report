@@ -1,10 +1,9 @@
-/* Shapes viz — interaction lifecycle plus a two-layer renderer. A WebGL2
-   canvas underneath (gl.js) draws every edge and plain node each frame, so
-   panning and zooming never wait for a debounced bitmap, edges stay visible
-   at every scale and nodes stay circles. The supplied canvas on top is the
-   Canvas-2D overlay: SCC containers with their full member graphs, labels,
-   multiplicity texts and the selection ring/arrowheads. No data is fetched
-   or capped here. mountShapesCanvas returns an idempotent cleanup. */
+/* Shapes viz — interaction lifecycle plus a two-layer renderer. WebGL draws
+   the outer graph plus SCC backgrounds, internal curves and arrowheads. The
+   supplied Canvas-2D overlay keeps member boxes, labels, multiplicity texts
+   and selection decorations. BVH viewport queries cull only off-screen work:
+   no nodes, connections or data are capped. mountShapesCanvas returns
+   an idempotent cleanup. */
 
 import { adjSlice, buildScene, fitTransform, hitTest, resizeTransform, zoomTransform } from "./scene.js";
 import { createShapesGl } from "./gl.js";
@@ -44,7 +43,14 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
   let drag = null, moved = false;
   let ro = null;
   const sccIds = [];
-  for (let u = 0; u < N.length; u++) if (N[u].scc) sccIds.push(u);
+  let sccMemberOrders = new Map();
+  for (let u = 0; u < N.length; u++) if (N[u].scc) {
+    sccIds.push(u);
+    const members = N[u].scc.members, order = new Uint32Array(members.length);
+    for (let i = 0; i < members.length; i++) order[i] = i;
+    order.sort((a, b) => members[a].y - members[b].y || a - b);
+    sccMemberOrders.set(u, order);
+  }
   /* Both layers are absolutely positioned inside the (relative) wrap. An
      in-flow canvas is a feedback loop: resize() writes clientSize×dpr into
      the canvas attributes, the attribute size is the canvas's intrinsic
@@ -68,7 +74,7 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
   const g = canvas.getContext("2d");
   const W = () => canvas.clientWidth || 760;
   const H = () => canvas.clientHeight || 620;
-  const dbg = { gl: !!glr, drawnEdges: 0, labels: 0, k: 0, zm: null, frameMs: 0,
+  const dbg = { gl: !!glr, glStats: glr?.stats || null, drawnEdges: 0, labels: 0, k: 0, zm: null, frameMs: 0,
     nodes: N.length, sccContainers: sccIds.length, complexityNodes: vm.nodeCount };
   canvas.__dbg = dbg;
 
@@ -103,6 +109,7 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
     glCanvas = null;
     visLabels = null;
     selList = null;
+    sccMemberOrders = null;
     defaultHtml = null;
     drag = null;
     scene = null;
@@ -140,8 +147,8 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
     });
   }
 
-  /* Viewport-culled edge ids for the GL zoom pass; null selects the wide
-     line pass. Recomputed only when the viewport actually changes. */
+  /* The GL BVH selects visible edge ids for zoomed passes; null selects the
+     wide line pass. Recomputed only when the viewport actually changes. */
   let lastCull = null;
   function updateCull(vx0, vy0, vx1, vy1, range) {
     if (!glr) return;
@@ -151,27 +158,7 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
     if (!range) { glr.setCull([]); return; }
     const rangeCells = (range.cx1 - range.cx0 + 1) * (range.cy1 - range.cy0 + 1);
     if (rangeCells > CULL_CELL_MAX) { glr.setCull(null); return; }
-    const ids = [];
-    const stamp = scene.nextEdgeStamp();
-    const take = i => {
-      if (scene.eStamp[i] === stamp) return;
-      scene.eStamp[i] = stamp;
-      if (scene.ex1[i] < vx0 || scene.ex0[i] > vx1 ||
-          scene.ey1[i] < vy0 || scene.ey0[i] > vy1) return;
-      ids.push(i);
-    };
-    for (let p = 0; p < scene.roamers.length; p++) {
-      take(scene.roamers[p]);
-      if (ids.length > CULL_EDGE_MAX) { glr.setCull(null); return; }
-    }
-    for (let cx = range.cx0; cx <= range.cx1; cx++) {
-      for (let cy = range.cy0; cy <= range.cy1; cy++) {
-        const cell = scene.grid.index(cx, cy);
-        for (let p = scene.eOff[cell]; p < scene.eOff[cell + 1]; p++) take(scene.eIds[p]);
-        if (ids.length > CULL_EDGE_MAX) { glr.setCull(null); return; }
-      }
-    }
-    glr.setCull(ids);
+    glr.cullOuter(vx0, vy0, vx1, vy1, CULL_EDGE_MAX);
   }
 
   /* Multiplicity texts appear once few enough edges are visible to read them.
@@ -216,16 +203,25 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
     }, 120);
   }
 
-  /* Paint one complete SCC in local coordinates. Internal geometry is never
-     capped: LOD only decides when the boxes/edges are large enough to see. */
-  function drawSccNode(u) {
+  function showsSccGraph(nd) {
+    return nd.hh * 2 * zm.k >= 40 && nd.scc.members[0].h * zm.k >= 3;
+  }
+
+  /* Paint one complete SCC in local coordinates. At interactive scales WebGL
+     owns the fill, curves and arrowheads; this overlay keeps the exact border,
+     member boxes and text. A y-sorted member index lets binary search avoid
+     scanning hundreds of thousands of off-screen boxes. */
+  function drawSccNode(u, glPass, vx0, vy0, vx1, vy1) {
     const nd = N[u], sc = nd.scc;
+    const glGeometry = !!glPass;
     g.save();
     g.translate(nd.x, nd.y);
     g.beginPath();
     g.rect(-nd.hw, -nd.hh, nd.hw * 2, nd.hh * 2);
-    g.fillStyle = C_SCC_FILL;
-    g.fill();
+    if (!glGeometry) {
+      g.fillStyle = C_SCC_FILL;
+      g.fill();
+    }
     g.strokeStyle = nd.roots ? C_ROOT_STROKE : scene.fills[u];
     g.lineWidth = (nd.roots ? 1.6 : 1.1) / zm.k;
     const dashed = nd.hw * 2 * zm.k >= 10;   // dash segments are invisible below this
@@ -243,52 +239,85 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
       g.fillText(nd.short, -nd.hw + 8, -nd.hh + sc.headerHeight / 2, sc.width - 16);
     }
 
-    const showGraph = nd.hh * 2 * zm.k >= 40 && sc.members[0].h * zm.k >= 3;
+    const showGraph = showsSccGraph(nd);
     if (showGraph) {
       g.save();
       g.beginPath();
       g.rect(-nd.hw + 1, -nd.hh + 1, sc.width - 2, sc.height - 2);
       g.clip();
-      g.strokeStyle = C_INTERNAL;
-      g.fillStyle = C_INTERNAL;
-      g.lineWidth = 0.8 / zm.k;
-      const arrowSize = Math.max(2.5, Math.min(6, 3 / zm.k));
-      for (const e of sc.edges) {
-        g.beginPath();
-        g.moveTo(e.x1, e.y1);
-        g.bezierCurveTo(e.c1x, e.c1y, e.c2x, e.c2y, e.x2, e.y2);
-        g.stroke();
-        const angle = Math.atan2(e.y2 - e.c2y, e.x2 - e.c2x);
-        g.beginPath();
-        g.moveTo(e.x2, e.y2);
-        g.lineTo(e.x2 - arrowSize * Math.cos(angle - Math.PI / 6),
-          e.y2 - arrowSize * Math.sin(angle - Math.PI / 6));
-        g.lineTo(e.x2 - arrowSize * Math.cos(angle + Math.PI / 6),
-          e.y2 - arrowSize * Math.sin(angle + Math.PI / 6));
-        g.closePath();
-        g.fill();
+      if (!glGeometry) {
+        g.strokeStyle = C_INTERNAL;
+        g.fillStyle = C_INTERNAL;
+        g.lineWidth = 0.8 / zm.k;
+        const arrowSize = Math.max(2.5, Math.min(6, 3 / zm.k));
+        for (const e of sc.edges) {
+          g.beginPath();
+          g.moveTo(e.x1, e.y1);
+          g.bezierCurveTo(e.c1x, e.c1y, e.c2x, e.c2y, e.x2, e.y2);
+          g.stroke();
+          const angle = Math.atan2(e.y2 - e.c2y, e.x2 - e.c2x);
+          g.beginPath();
+          g.moveTo(e.x2, e.y2);
+          g.lineTo(e.x2 - arrowSize * Math.cos(angle - Math.PI / 6),
+            e.y2 - arrowSize * Math.sin(angle - Math.PI / 6));
+          g.lineTo(e.x2 - arrowSize * Math.cos(angle + Math.PI / 6),
+            e.y2 - arrowSize * Math.sin(angle + Math.PI / 6));
+          g.closePath();
+          g.fill();
+        }
       }
+
+      const pad = 2 / zm.k;
+      const x0 = vx0 - nd.x - pad, x1 = vx1 - nd.x + pad;
+      const y0 = vy0 - nd.y - pad, y1 = vy1 - nd.y + pad;
+      const members = sc.members, order = sccMemberOrders.get(u);
+      let first = 0, last = order.length;
+      while (first < last) {
+        const mid = (first + last) >>> 1, m = members[order[mid]];
+        if (m.y + m.h / 2 < y0) first = mid + 1;
+        else last = mid;
+      }
+      const visibleMember = m => m.x + m.w / 2 >= x0 && m.x - m.w / 2 <= x1;
       g.lineWidth = 0.8 / zm.k;
-      for (const m of sc.members) {
+      {
+        const strokes = new Map();
         g.fillStyle = C_MEMBER_FILL;
-        g.strokeStyle = ctx.catColor(m.cat);
         g.beginPath();
-        g.rect(m.x - m.w / 2, m.y - m.h / 2, m.w, m.h);
+        for (let i = first; i < order.length; i++) {
+          const m = members[order[i]];
+          if (m.y - m.h / 2 > y1) break;
+          if (!visibleMember(m)) continue;
+          g.rect(m.x - m.w / 2, m.y - m.h / 2, m.w, m.h);
+          const color = ctx.catColor(m.cat);
+          let path = strokes.get(color);
+          if (!path) { path = new Path2D(); strokes.set(color, path); }
+          path.rect(m.x - m.w / 2, m.y - m.h / 2, m.w, m.h);
+        }
         g.fill();
-        g.stroke();
+        for (const [color, path] of strokes) {
+          g.strokeStyle = color;
+          g.stroke(path);
+        }
       }
       if (9 * zm.k >= 7) {
         g.font = "9px sans-serif";
         g.textAlign = "center";
         g.textBaseline = "middle";
         g.fillStyle = C_MEMBER_TEXT;
-        for (const m of sc.members) g.fillText(m.short, m.x, m.y + 0.5, m.w - 6);
+        for (let i = first; i < order.length; i++) {
+          const m = members[order[i]];
+          if (m.y - m.h / 2 > y1) break;
+          if (visibleMember(m)) g.fillText(m.short, m.x, m.y + 0.5, m.w - 6);
+        }
         g.lineWidth = 2.5;
         g.strokeStyle = C_LABEL_BG;
-        for (const e of sc.edges) if (e.mult > 1) {
+        const paintEdgeLabel = e => {
+          if (e.mult <= 1 || e.mx < x0 || e.mx > x1 || e.my < y0 || e.my > y1) return;
           g.strokeText(`×${e.mult}`, e.mx, e.my);
           g.fillText(`×${e.mult}`, e.mx, e.my);
-        }
+        };
+        if (glGeometry) for (const i of glPass.edgeIds || []) paintEdgeLabel(sc.edges[i]);
+        else for (const e of sc.edges) paintEdgeLabel(e);
       }
       g.restore();
     }
@@ -379,9 +408,42 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
     const vx0 = -zm.x / zm.k, vy0 = -zm.y / zm.k;
     const vx1 = vx0 + w / zm.k, vy1 = vy0 + h / zm.k;
     const range = scene.grid.range(vx0, vy0, vx1, vy1);
+    const visibleSccs = [];
+    if (range) {
+      const rangeCells = (range.cx1 - range.cx0 + 1) * (range.cy1 - range.cy0 + 1);
+      if (rangeCells > sccIds.length) {
+        for (const u of sccIds) {
+          const nd = N[u];
+          if (nd.x + nd.hw < vx0 || nd.x - nd.hw > vx1 ||
+              nd.y + nd.hh < vy0 || nd.y - nd.hh > vy1) continue;
+          visibleSccs.push(u);
+        }
+      } else {
+        const stamp = scene.nextNodeStamp();
+        for (let cx = range.cx0; cx <= range.cx1; cx++) {
+          for (let cy = range.cy0; cy <= range.cy1; cy++) {
+            const cell = scene.grid.index(cx, cy);
+            for (let p = scene.boxOff[cell]; p < scene.boxOff[cell + 1]; p++) {
+              const u = scene.boxIds[p];
+              if (scene.nStamp[u] === stamp) continue;
+              scene.nStamp[u] = stamp;
+              visibleSccs.push(u);
+            }
+          }
+        }
+      }
+    }
+    const glSccPasses = [];
+    if (glr) for (const u of visibleSccs) {
+      const nd = N[u];
+      if (!showsSccGraph(nd)) continue;
+      glSccPasses.push({ u, x: nd.x, y: nd.y, hw: nd.hw, hh: nd.hh,
+        vx0, vy0, vx1, vy1, edgeLabels: 9 * zm.k >= 7, edgeIds: null });
+    }
+    const glSccById = new Map(glSccPasses.map(pass => [pass.u, pass]));
     if (glr) {
       updateCull(vx0, vy0, vx1, vy1, range);
-      glr.draw(zm, w, h, dpr);
+      glr.draw(zm, w, h, dpr, glSccPasses);
     }
 
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -406,36 +468,10 @@ export function mountShapesCanvas(canvas, tools, side, vm, ctx, hooks = {}) {
       }
     }
 
-    // SCC containers. Wide views scan the flat list (the bbox grid index
-    // would mean touching every allocated cell); narrow views use the index,
-    // which also de-duplicates boxes spanning several cells.
     const labeled = [];
-    if (range) {
-      const rangeCells = (range.cx1 - range.cx0 + 1) * (range.cy1 - range.cy0 + 1);
-      const paint = u => {
-        if (!drawSccNode(u) && N[u].rad * zm.k >= LABEL_R) labeled.push(u);
-      };
-      if (rangeCells > sccIds.length) {
-        for (const u of sccIds) {
-          const nd = N[u];
-          if (nd.x + nd.hw < vx0 || nd.x - nd.hw > vx1 ||
-              nd.y + nd.hh < vy0 || nd.y - nd.hh > vy1) continue;
-          paint(u);
-        }
-      } else {
-        const stamp = scene.nextNodeStamp();
-        for (let cx = range.cx0; cx <= range.cx1; cx++) {
-          for (let cy = range.cy0; cy <= range.cy1; cy++) {
-            const cell = scene.grid.index(cx, cy);
-            for (let p = scene.boxOff[cell]; p < scene.boxOff[cell + 1]; p++) {
-              const u = scene.boxIds[p];
-              if (scene.nStamp[u] === stamp) continue;
-              scene.nStamp[u] = stamp;
-              paint(u);
-            }
-          }
-        }
-      }
+    for (const u of visibleSccs) {
+      if (!drawSccNode(u, glSccById.get(u), vx0, vy0, vx1, vy1) && N[u].rad * zm.k >= LABEL_R)
+        labeled.push(u);
     }
 
     // Plain-node labels: radius-descending prefix of nodes big enough on
